@@ -123,7 +123,8 @@ class SiwcClient(BaseLM):
         sampling_args: dict[str, Any] | None = None,
         trace_dir: Path | None = None,
     ):
-        super().__init__(model_name, timeout, sampling_args)
+        super().__init__(model_name=model_name, timeout=timeout)
+        self.sampling_args = dict(sampling_args or {})
         request_payload(model_name, "", self.sampling_args)
         self.transport = transport
         self.trace_dir = Path(trace_dir) if trace_dir is not None else None
