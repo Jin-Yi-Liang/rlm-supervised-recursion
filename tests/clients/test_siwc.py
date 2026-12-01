@@ -298,3 +298,40 @@ def test_stdio_keeps_simultaneous_inference_replies_separate():
         replies.close()
         transport.reader.join(timeout=2)
         assert not transport.reader.is_alive()
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_stdio_replays_only_when_quota_failover_is_enabled(monkeypatch, enabled):
+    request_id = UUID(int=2)
+    monkeypatch.setattr("rlm.clients.siwc_stdio.uuid4", lambda: request_id)
+    messages = [
+        {
+            "type": "wire_request",
+            "id": request_id.hex,
+            "authorization": f"Bearer {profile}-test",
+        }
+        for profile in ("primary", "fallback")
+    ]
+    messages.append({"id": request_id.hex, "text": "completed", "usage": USAGE})
+    incoming = io.StringIO("".join(json.dumps(message) + "\n" for message in messages))
+    outgoing = io.StringIO()
+    payload = request_payload("gpt-6.2-sol", "same question", THINKING)
+    attempts = []
+
+    class Proxy:
+        def forward(self, forwarded, authorization, timeout):
+            assert forwarded == payload
+            attempts.append(authorization)
+            return {"status": 429 if len(attempts) == 1 else 200, "attempts": 1}
+
+    transport = StdioSiwcTransport(outgoing, incoming, Proxy(), quota_fallback=enabled)
+    if enabled:
+        assert transport(payload, 30).text == "completed"
+        assert attempts == ["Bearer primary-test", "Bearer fallback-test"]
+    else:
+        with pytest.raises(SiwcError, match="Unexpected additional SIWC wire request"):
+            transport(payload, 30)
+        assert attempts == ["Bearer primary-test"]
+    request = json.loads(outgoing.getvalue().splitlines()[0])
+    assert request.get("quota_fallback", False) is enabled
+    assert "Bearer" not in outgoing.getvalue()

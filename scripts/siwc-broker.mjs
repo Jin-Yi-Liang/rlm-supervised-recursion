@@ -4,10 +4,12 @@ import { app, safeStorage } from "electron";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
+import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { pathToFileURL } from "node:url";
+import { createQuotaFallback } from "./siwc-quota-fallback.mjs";
 
 const localKeyrings = new Set(["gnome_libsecret", "kwallet", "kwallet5", "kwallet6"]);
 const encryptionAvailable = () => safeStorage.isEncryptionAvailable() &&
@@ -29,9 +31,10 @@ async function run() {
   if (!encryptionAvailable()) throw new Error("The local credential keyring is unavailable");
   const entry = resolve(devkit, "packages/local/dist/index.js");
   const { ChatGPTError, createChatGPT } = await import(pathToFileURL(entry));
+  const storageDir = join(homedir(), ".config", "rlm-siwc");
   const chatgpt = createChatGPT({
     appName: "RLM Supervised Recursion", appId: "rlm-supervised-recursion", redirectPort: 0,
-    sendHostId: true, storageDir: join(homedir(), ".config", "rlm-siwc"),
+    sendHostId: true, storageDir,
     credentialEncryption: {
       id: "electron-safe-storage", isAvailable: encryptionAvailable,
       encrypt: value => safeStorage.encryptString(value),
@@ -42,6 +45,20 @@ async function run() {
   if (session.status !== "connected" || !session.sharing) {
     throw new Error("An authorized SIWC account with plan sharing is required");
   }
+
+  let policy;
+  try {
+    const saved = JSON.parse(await readFile(join(storageDir, "rlm-quota-fallback.json"), "utf8"));
+    if (typeof saved.primaryProfileId === "string" && saved.primaryProfileId &&
+        typeof saved.fallbackProfileId === "string" && saved.fallbackProfileId &&
+        saved.primaryProfileId !== saved.fallbackProfileId) policy = saved;
+  } catch (error) {
+    if (error.code !== "ENOENT") report({ type: "siwc_quota_policy_unavailable" });
+  }
+  const withQuotaFallback = createQuotaFallback({
+    chatgpt, policy, profileId: session.profileId,
+    onSwitch: () => report({ type: "siwc_quota_fallback", reason: "subscription_sharing_usage_limit_exceeded" }),
+  });
 
   const worker = spawn(command, args, { stdio: ["pipe", "pipe", "inherit"] });
   worker.stdin.on("error", () => {});
@@ -81,6 +98,7 @@ async function run() {
           status: reply.status, request_id: reply.requestId, content_type: reply.contentType,
           attempts: reply.attempts, transport_failures: reply.failures,
           requested_reasoning: reply.requestedReasoning, effective_reasoning: reply.effectiveReasoning,
+          account_slot: call.accountSlot, ...(call.quotaPrevious ? { quota_previous: call.quotaPrevious } : {}),
         };
         if (reply.transportError) {
           reject(new Error("SIWC proxy request failed"));
@@ -104,9 +122,25 @@ async function run() {
           call.payload.store !== false || call.payload.stream !== true) {
         throw new ChatGPTError("unsupported_siwc_request", "Unexpected SIWC request fields");
       }
-      const { text } = await chatgpt.streamResponse({
-        model, input, instructions, onUsage(value) { usage = value; },
-        signal: AbortSignal.timeout(Math.max(1, Math.min(180_000, Math.floor(call.timeout * 1000)))),
+      const signal = AbortSignal.timeout(Math.max(1, Math.min(180_000, Math.floor(call.timeout * 1000))));
+      let hasOutput = false;
+      const { text } = await withQuotaFallback(accountSlot => {
+        call.accountSlot = accountSlot;
+        return chatgpt.streamResponse({
+          model, input, instructions, signal,
+          onDelta(delta) { if (delta) hasOutput = true; },
+          onUsage(value) { usage = value; },
+        });
+      }, {
+        enabled: call.quota_fallback === true,
+        signal,
+        canReplay: () => !hasOutput && usage == null && call.reportedUsage == null,
+        onReplay() {
+          call.quotaPrevious = call.upstream;
+          call.sent = false;
+          call.upstream = undefined;
+          call.reportedUsage = undefined;
+        },
       });
       result = { text, usage: usage ?? call.reportedUsage ?? null };
     } catch (error) {

@@ -136,10 +136,13 @@ class SiwcProxy:
 class StdioSiwcTransport:
     """Match broker replies by request ID while preserving the caller's concurrency."""
 
-    def __init__(self, outgoing: TextIO, incoming: TextIO, proxy: SiwcProxy):
+    def __init__(
+        self, outgoing: TextIO, incoming: TextIO, proxy: SiwcProxy, *, quota_fallback: bool = False
+    ):
         self.outgoing = outgoing
         self.incoming = incoming
         self.proxy = proxy
+        self.quota_fallback = quota_fallback
         self.write_lock = Lock()
         self.state_lock = Lock()
         self.pending: dict[str, Queue[dict[str, Any] | SiwcError]] = {}
@@ -191,11 +194,19 @@ class StdioSiwcTransport:
                 self.reader = Thread(target=self.read_replies, daemon=True)
                 self.reader.start()
         try:
-            self.send(
-                {"type": "inference", "id": request_id, "payload": payload, "timeout": timeout}
-            )
+            request = {
+                "type": "inference",
+                "id": request_id,
+                "payload": payload,
+                "timeout": timeout,
+            }
+            if self.quota_fallback:
+                request["quota_fallback"] = True
+            self.send(request)
             reply = self.receive(waiter, deadline)
-            if reply.get("type") == "wire_request":
+            for _ in range(2 if self.quota_fallback else 1):
+                if reply.get("type") != "wire_request":
+                    break
                 authorization = reply.pop("authorization", None)
                 if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
                     raise SiwcError("broker_protocol", "SIWC broker omitted authorization")
@@ -204,6 +215,8 @@ class StdioSiwcTransport:
                 )
                 self.send({"type": "wire_response", "id": request_id, **response})
                 reply = self.receive(waiter, deadline)
+            if reply.get("type") == "wire_request":
+                raise SiwcError("broker_protocol", "Unexpected additional SIWC wire request")
             if "error" in reply:
                 detail = reply["error"]
                 raise SiwcError(
