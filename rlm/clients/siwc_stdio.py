@@ -4,7 +4,8 @@ import http.client
 import json
 import ssl
 import time
-from threading import Lock
+from queue import Empty, Queue
+from threading import Lock, Thread
 from typing import Any, TextIO
 from uuid import uuid4
 
@@ -133,43 +134,76 @@ class SiwcProxy:
 
 
 class StdioSiwcTransport:
-    """Use one in-flight exchange over the broker channel."""
+    """Match broker replies by request ID while preserving the caller's concurrency."""
 
     def __init__(self, outgoing: TextIO, incoming: TextIO, proxy: SiwcProxy):
         self.outgoing = outgoing
         self.incoming = incoming
         self.proxy = proxy
-        self.lock = Lock()
+        self.write_lock = Lock()
+        self.state_lock = Lock()
+        self.pending: dict[str, Queue[dict[str, Any] | SiwcError]] = {}
+        self.reader: Thread | None = None
+        self.closed: SiwcError | None = None
 
     def send(self, message: dict[str, Any]) -> None:
-        print(json.dumps(message, ensure_ascii=False), file=self.outgoing, flush=True)
+        with self.write_lock:
+            print(json.dumps(message, ensure_ascii=False), file=self.outgoing, flush=True)
 
-    def receive(self, request_id: str) -> dict[str, Any]:
-        line = self.incoming.readline()
-        if not line:
-            raise SiwcError("broker_closed", "SIWC broker closed its input channel")
+    def read_replies(self) -> None:
+        terminal = SiwcError("broker_closed", "SIWC broker closed its input channel")
         try:
-            reply = json.loads(line)
-        except ValueError:
-            raise SiwcError("broker_protocol", "SIWC broker returned invalid JSON") from None
-        if not isinstance(reply, dict) or reply.get("id") != request_id:
-            raise SiwcError("broker_protocol", "SIWC broker replied to another request")
+            for line in self.incoming:
+                reply = json.loads(line)
+                if not isinstance(reply, dict) or not isinstance(reply.get("id"), str):
+                    raise ValueError("missing reply ID")
+                with self.state_lock:
+                    if waiter := self.pending.get(reply["id"]):
+                        waiter.put_nowait(reply)
+        except (ValueError, OSError):
+            terminal = SiwcError("broker_protocol", "SIWC broker returned an invalid reply")
+        finally:
+            with self.state_lock:
+                self.closed = terminal
+                for waiter in self.pending.values():
+                    waiter.put_nowait(terminal)
+
+    def receive(self, waiter: Queue[dict[str, Any] | SiwcError], deadline: float) -> dict[str, Any]:
+        try:
+            reply = waiter.get(timeout=max(0, deadline - time.monotonic()))
+        except Empty:
+            raise SiwcError(
+                "broker_timeout", "SIWC broker did not reply before the deadline"
+            ) from None
+        if isinstance(reply, SiwcError):
+            raise reply
         return reply
 
     def __call__(self, payload: dict[str, Any], timeout: float, /) -> SiwcReply:
-        with self.lock:
-            request_id = uuid4().hex
+        request_id = uuid4().hex
+        waiter: Queue[dict[str, Any] | SiwcError] = Queue()
+        deadline = time.monotonic() + min(timeout, 180) + 5
+        with self.state_lock:
+            if self.closed is not None:
+                raise self.closed
+            self.pending[request_id] = waiter
+            if self.reader is None:
+                self.reader = Thread(target=self.read_replies, daemon=True)
+                self.reader.start()
+        try:
             self.send(
                 {"type": "inference", "id": request_id, "payload": payload, "timeout": timeout}
             )
-            reply = self.receive(request_id)
+            reply = self.receive(waiter, deadline)
             if reply.get("type") == "wire_request":
                 authorization = reply.pop("authorization", None)
                 if not isinstance(authorization, str) or not authorization.startswith("Bearer "):
                     raise SiwcError("broker_protocol", "SIWC broker omitted authorization")
-                response = self.proxy.forward(payload, authorization, timeout)
+                response = self.proxy.forward(
+                    payload, authorization, max(0, deadline - time.monotonic() - 5)
+                )
                 self.send({"type": "wire_response", "id": request_id, **response})
-                reply = self.receive(request_id)
+                reply = self.receive(waiter, deadline)
             if "error" in reply:
                 detail = reply["error"]
                 raise SiwcError(
@@ -182,3 +216,6 @@ class StdioSiwcTransport:
             if not isinstance(reply.get("text"), str):
                 raise SiwcError("broker_protocol", "SIWC broker omitted completion text")
             return SiwcReply(reply["text"], reply.get("usage"), reply.get("upstream"))
+        finally:
+            with self.state_lock:
+                self.pending.pop(request_id, None)

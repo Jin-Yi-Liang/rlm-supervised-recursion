@@ -2,8 +2,11 @@ import asyncio
 import http.client
 import io
 import json
+import os
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Barrier
 from uuid import UUID
 
 import pytest
@@ -181,7 +184,7 @@ def test_transport_keeps_provider_usage_when_completion_is_missing(monkeypatch, 
         def forward(self, payload, authorization, timeout):
             assert payload == request_payload("gpt-6.2-sol", "question", THINKING)
             assert authorization == "Bearer test-key"
-            assert timeout == 75
+            assert 74 < timeout <= 75
             return {"status": 200, "reportedUsage": USAGE, "body": ""}
 
     transport = StdioSiwcTransport(outgoing, replies, Proxy())
@@ -240,3 +243,58 @@ answer["ready"] = True
     assert len(calls) == 1 and calls[0]["reasoning"] == THINKING["reasoning"]
     assert len(list((tmp_path / "wire").glob("*/response.json"))) == 1
     assert len(list((tmp_path / "trajectory").glob("*.jsonl"))) == 1
+
+
+def test_stdio_keeps_simultaneous_inference_replies_separate():
+    broker_read, worker_write = os.pipe()
+    worker_read, broker_write = os.pipe()
+    forwards = Barrier(2, timeout=3)
+
+    class Proxy:
+        def forward(self, payload, authorization, timeout):
+            text = payload["input"][0]["content"]
+            forwards.wait()
+            return {"status": 200, "body": text, "attempts": 1}
+
+    with (
+        os.fdopen(broker_read, "r") as requests,
+        os.fdopen(worker_write, "w", buffering=1) as outgoing,
+        os.fdopen(worker_read, "r") as incoming,
+        os.fdopen(broker_write, "w", buffering=1) as replies,
+        ThreadPoolExecutor(max_workers=3) as pool,
+    ):
+        transport = StdioSiwcTransport(outgoing, incoming, Proxy())
+
+        def answer():
+            sent = [json.loads(requests.readline()) for _ in range(2)]
+            for request in reversed(sent):
+                print(
+                    json.dumps(
+                        {
+                            "type": "wire_request",
+                            "id": request["id"],
+                            "authorization": "Bearer fake",
+                        }
+                    ),
+                    file=replies,
+                    flush=True,
+                )
+            responses = [json.loads(requests.readline()) for _ in range(2)]
+            assert {row["type"] for row in responses} == {"wire_response"}
+            for response in reversed(responses):
+                print(
+                    json.dumps({"id": response["id"], "text": response["body"], "usage": USAGE}),
+                    file=replies,
+                    flush=True,
+                )
+
+        broker = pool.submit(answer)
+        results = [
+            pool.submit(transport, request_payload("gpt-6.2-sol", text, THINKING), 4)
+            for text in ("root", "sub")
+        ]
+        assert [result.result(timeout=8).text for result in results] == ["root", "sub"]
+        broker.result(timeout=2)
+        replies.close()
+        transport.reader.join(timeout=2)
+        assert not transport.reader.is_alive()

@@ -1,6 +1,7 @@
 // Run a stdio-connected RLM worker with the existing locally authorized SIWC account.
 // electron scripts/siwc-broker.mjs DEVKIT_DIRECTORY -- COMMAND [ARG ...]
 import { app, safeStorage } from "electron";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { homedir } from "node:os";
@@ -46,14 +47,15 @@ async function run() {
   worker.stdin.on("error", () => {});
   const exited = once(worker, "close");
   const directFetch = globalThis.fetch;
-  let active;
+  const calls = new Map();
+  const context = new AsyncLocalStorage();
   const send = (message) => {
     if (!worker.stdin.destroyed) worker.stdin.write(JSON.stringify(message) + "\n");
   };
   globalThis.fetch = async (target, init) => {
     if (String(target) !== "https://api.openai.com/v1/responses") return directFetch(target, init);
-    const call = active;
-    if (!call || call.takeResponse || init.method !== "POST") {
+    const call = context.getStore();
+    if (!call || call.sent || init.method !== "POST") {
       throw new Error("Unexpected SIWC inference request");
     }
     // The worker sends the signed request through its proxy. Compare the SDK's
@@ -64,10 +66,15 @@ async function run() {
     const authorization = new Headers(init.headers).get("authorization");
     if (!authorization?.startsWith("Bearer ")) throw new Error("Missing SIWC authorization");
     init.signal.throwIfAborted();
+    call.sent = true;
     return new Promise((resolveResponse, reject) => {
-      const abort = () => reject(init.signal.reason);
+      const abort = () => {
+        call.takeResponse = undefined;
+        reject(init.signal.reason);
+      };
       init.signal.addEventListener("abort", abort, { once: true });
       call.takeResponse = (reply) => {
+        call.takeResponse = undefined;
         init.signal.removeEventListener("abort", abort);
         call.reportedUsage = reply.reportedUsage;
         call.upstream = {
@@ -107,27 +114,30 @@ async function run() {
         { code: "broker_error", message: "The local SIWC broker failed" } };
     }
     send({ id: call.id, ...result, upstream: call.upstream });
-    active = undefined;
+    calls.delete(call.id);
   };
 
   try {
-    let ongoing;
     for await (const line of createInterface({ input: worker.stdout, crlfDelay: Infinity })) {
       const message = JSON.parse(line);
-      if (message.type === "inference" && !active) {
-        active = message;
-        ongoing = answer(message);
+      if (message.type === "inference") {
+        if (typeof message.id !== "string" || calls.has(message.id)) {
+          throw new Error("Invalid SIWC request ID");
+        }
+        calls.set(message.id, message);
+        message.work = context.run(message, () => answer(message));
         continue;
       }
-      if (message.type === "wire_response" && active?.id === message.id && active.takeResponse) {
-        active.takeResponse(message);
+      if (message.type === "wire_response") {
+        calls.get(message.id)?.takeResponse?.(message);
         continue;
       }
       if (message.type === "finished") worker.stdin.end();
       report(message);
     }
-    active?.takeResponse?.({ transportError: "worker_closed" });
-    await ongoing;
+    const pending = [...calls.values()];
+    for (const call of pending) call.takeResponse?.({ transportError: "worker_closed" });
+    await Promise.all(pending.map(call => call.work));
     const [status] = await exited;
     return status ?? 1;
   } finally {
