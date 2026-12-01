@@ -130,6 +130,26 @@ export PRIME_API_KEY=...
 ### Model Providers
 We currently support most major clients (OpenAI, Anthropic), as well as the router platforms (OpenRouter, Portkey). For local models, we recommend using vLLM (which interfaces with the [OpenAI client](https://github.com/alexzhang13/rlm/blob/main/rlm/clients/openai.py)). To view or add support for more clients, start by looking at [`rlm/clients/`](https://github.com/alexzhang13/rlm/tree/main/rlm/clients).
 
+### Sign in with ChatGPT (SIWC)
+
+Connect the existing RLM to a signed-in SIWC transport with `RLM(backend="siwc", backend_kwargs=...)`
+or pass `rlm.supervised_rlm.siwc.SiwcBackend` to `SessionRuntime`. Supply the model slug, an authorized
+transport and any previous SIWC request options through `sampling_args`. For explicit thinking use
+`{"reasoning": {"effort": "medium"}}`. Omit reasoning to reproduce a provider-default run.
+The planning adapter takes the caller's existing token-count function.
+
+For a worker using `StdioSiwcTransport`, run the broker on the machine holding the authorized account:
+
+```sh
+electron scripts/siwc-broker.mjs /path/to/sign-in-with-chatgpt-devkit -- COMMAND [ARG ...]
+```
+
+The worker passes its existing HTTP CONNECT proxy to `SiwcProxy` and reserves stdout for the broker
+protocol. Send progress and diagnostics to stderr. SIWC uses streamed Responses and its supported
+settings. Unsupported sampling options and hosted tool definitions fail validation before inference.
+Logged token counts come from the Responses usage fields. Output token counts include reasoning
+tokens. An interrupted request without provider usage keeps its usage unreported.
+
 ## Planning-Only RLM
 
 The opt-in `rlm.supervised_rlm.SessionRuntime` uses a versioned plan and private, persistent

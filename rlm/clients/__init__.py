@@ -14,12 +14,16 @@ def get_client(
 ) -> BaseLM:
     """
     Routes a specific backend and the args (as a dict) to the appropriate client if supported.
-    Currently supported backends: ['openai']
+    Resolve the configured backend into its model client.
     """
     if backend == "openai":
         from rlm.clients.openai import OpenAIClient
 
         return OpenAIClient(**backend_kwargs)
+    elif backend == "siwc":
+        from rlm.clients.siwc import SiwcClient
+
+        return SiwcClient(**backend_kwargs)
     elif backend == "vllm":
         from rlm.clients.openai import OpenAIClient
 
@@ -55,5 +59,5 @@ def get_client(
         return AzureOpenAIClient(**backend_kwargs)
     else:
         raise ValueError(
-            f"Unknown backend: {backend}. Supported backends: ['openai', 'vllm', 'portkey', 'openrouter', 'anthropic', 'azure_openai', 'gemini', 'vercel']"
+            f"Unknown backend: {backend}. Supported backends: ['openai', 'siwc', 'vllm', 'portkey', 'openrouter', 'anthropic', 'azure_openai', 'gemini', 'vercel']"
         )
