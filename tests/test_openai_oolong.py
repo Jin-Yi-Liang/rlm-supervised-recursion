@@ -272,7 +272,7 @@ submit_candidate("result")
             "service_tier",
             "store",
         }
-        assert body["max_completion_tokens"] == 16384 and not body["store"]
+        assert body["max_completion_tokens"] == 128000 and not body["store"]
         assert body["service_tier"] == "default"
         assert request.extensions["timeout"]["read"] == 300
         assert GOLD not in request.content.decode()
@@ -307,8 +307,8 @@ submit_candidate("result")
     assert config["benchmark_total_cases"] == 2 and config["case_limit"] == 1
     assert config["deadline_seconds"] == 3600
     assert config["harness"] == {
-        "context_window": 65536,
-        "max_output_tokens": 16384,
+        "context_window": 400000,
+        "max_output_tokens": 128000,
         "max_root_steps": 100,
         "max_child_steps": 100,
         "max_parallel_children": 4,

@@ -9,8 +9,8 @@
 | Root 和子调用 | GPT-5 和 GPT-5-mini | `gpt-5-2025-08-07` 和 `gpt-5-mini-2025-08-07`，论文未列出快照 ID |
 | Reasoning effort | Root 为 medium，子模型的值未在公开配置中核实 | Root 和 Child 均为 medium，Child 的值是预实验设定 |
 | 采样与接口 | GPT-5 使用默认采样参数，费用按 OpenAI 计算 | 官方 Chat Completions，省略 temperature、top_p 等采样参数 |
-| 上下文窗口 | 论文图 1 以 272K 标记 GPT-5 输入边界 | 两个快照的官方总窗口为 400,000，入口将会话窗口限制为 65,536 |
-| 单请求输出 | 对应主表的生成上限未核实 | 两者均为 16,384，包含推理 Token，可用 `--max-output-tokens` 调整 |
+| 上下文窗口 | 论文图 1 以 272K 标记 GPT-5 输入边界 | 入口采用两个快照的官方总窗口上限 400,000，按最大输出额度为会话输入保留 272,000 |
+| 单请求输出 | 对应主表的生成上限未核实 | 两者均为官方上限 128,000，包含推理 Token，可用 `--max-output-tokens` 调整 |
 | 数据 | TREC-Coarse，131K，50 题 | 官方 validation，`trec_coarse`，`context_len=131072`，固定数据修订，本地 50 题 |
 | 样本 | 公开材料未给出这组 GPT-5 实验的逐题 ID 和顺序 | 固定数据的原始行序，默认首题 `17000208` |
 | 评分 | 原始 OOLONG Score，数字按误差指数衰减 | 固定官方 OOLONG-Synth 评分器，无模型裁判 |

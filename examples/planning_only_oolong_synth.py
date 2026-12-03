@@ -19,6 +19,7 @@ from rlm.supervised_rlm import RunConfig, SessionRuntime
 from rlm.supervised_rlm.metrics import elapsed
 from rlm.supervised_rlm.openai_backend import (
     BASE_URL,
+    CONTEXT_WINDOW,
     MAX_OUTPUT_TOKENS,
     REASONING_EFFORTS,
     OpenAIBackend,
@@ -35,8 +36,8 @@ from rlm.supervised_rlm.storage import write_json
 
 DEFAULT_DATASET = Path("/workspace/rlm-repro/data/raw/oolong_synth_paper/data")
 DEFAULT_GPT5_HARNESS = RunConfig(
-    context_window=65_536,
-    max_output_tokens=16_384,
+    context_window=CONTEXT_WINDOW,
+    max_output_tokens=MAX_OUTPUT_TOKENS,
     max_root_steps=100,
     max_child_steps=100,
     max_parallel_children=4,
