@@ -1,4 +1,4 @@
-"""OpenAI standard-tier usage pricing and shared per-case spending limit."""
+"""OpenAI standard-tier usage pricing and cost aggregation."""
 
 import json
 from collections.abc import Iterable
@@ -7,10 +7,9 @@ from datetime import date
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from statistics import mean, median, pstdev, stdev
-from threading import Lock
 from typing import TYPE_CHECKING
 
-from rlm.supervised_rlm.schemas import AgentRole, BudgetExhausted
+from rlm.supervised_rlm.schemas import AgentRole
 
 if TYPE_CHECKING:
     from rlm.supervised_rlm.metrics import LLMCallRecord, TokenUsage
@@ -127,48 +126,6 @@ class Pricing:
         ):
             return None
         return self.cost(model, prompt, cached, output)
-
-
-class SpendingBudget:
-    def __init__(self, pricing: Pricing, limit: Decimal):
-        if not limit.is_finite() or limit <= 0:
-            raise ValueError("The per-case USD limit must be positive and finite")
-        self.pricing = pricing
-        self.limit = limit
-        self.in_flight = Decimal(0)
-        self.known = Decimal(0)
-        self.unresolved = Decimal(0)
-        self.stop_reason: str | None = None
-        self.lock = Lock()
-
-    def reserve(self, model: str, input_limit: int, output_limit: int) -> Decimal:
-        maximum = self.pricing.cost(model, input_limit, 0, output_limit)
-        if maximum is None:
-            raise BudgetExhausted("The requested OpenAI model has no configured price")
-        amount = maximum.total_cost_usd
-        with self.lock:
-            if self.stop_reason is not None:
-                raise BudgetExhausted(self.stop_reason)
-            if self.known + self.in_flight + self.unresolved + amount > self.limit:
-                raise BudgetExhausted("OpenAI USD budget cannot cover another request")
-            self.in_flight += amount
-        return amount
-
-    def settle(
-        self, amount: Decimal, cost: Cost | None, failure: str | None, *, attempted: bool
-    ) -> None:
-        with self.lock:
-            self.in_flight -= amount
-            if not attempted:
-                return
-            if cost is None:
-                self.unresolved += amount
-            else:
-                self.known += cost.total_cost_usd
-            if self.stop_reason is None:
-                self.stop_reason = failure or (
-                    "OpenAI call cost unavailable" if cost is None else None
-                )
 
 
 def cost_group(records: Iterable["LLMCallRecord"]) -> dict:

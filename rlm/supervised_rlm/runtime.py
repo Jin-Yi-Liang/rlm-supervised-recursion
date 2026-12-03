@@ -7,7 +7,7 @@ from uuid import uuid4
 from rlm.supervised_rlm.client import AgentLoop, Backend
 from rlm.supervised_rlm.metrics import MetricsCollector
 from rlm.supervised_rlm.plan_manager import PlanManager
-from rlm.supervised_rlm.pricing import SpendingBudget
+from rlm.supervised_rlm.pricing import Pricing
 from rlm.supervised_rlm.root_agent import RootAgent
 from rlm.supervised_rlm.schemas import (
     BudgetExhausted,
@@ -31,11 +31,11 @@ class SessionRuntime:
         folder: str | Path,
         *,
         child_backend: Backend | None = None,
-        spending_budget: SpendingBudget | None = None,
+        pricing: Pricing | None = None,
     ):
         self.backend = backend
         self.child_backend = child_backend
-        self.spending_budget = spending_budget
+        self.pricing = pricing
         self.folder = Path(folder).resolve()
         self.handle: RunHandle | None = None
         self.outcome: RunOutcome | None = None
@@ -65,7 +65,7 @@ class SessionRuntime:
             config,
             self.metrics,
             child_backend=self.child_backend,
-            spending_budget=self.spending_budget,
+            pricing=self.pricing,
         )
         self.submissions = SubmissionRegistry(self.folder, self.plan, self.metrics)
         self.dispatcher = SubAgentDispatcher(self.loop, self.plan, self.submissions)

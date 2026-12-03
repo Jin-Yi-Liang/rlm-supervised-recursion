@@ -20,7 +20,7 @@ from rlm.supervised_rlm.metrics import (
     ToolCallRecord,
     elapsed,
 )
-from rlm.supervised_rlm.pricing import SpendingBudget
+from rlm.supervised_rlm.pricing import Pricing
 from rlm.supervised_rlm.repl import REPLRuntime
 from rlm.supervised_rlm.schemas import AgentRole, BudgetExhausted, RunConfig, TraceRecord
 from rlm.supervised_rlm.storage import serialize, write_json, write_text
@@ -154,13 +154,14 @@ class AgentLoop:
         metrics: MetricsCollector,
         *,
         child_backend: Backend | None = None,
-        spending_budget: SpendingBudget | None = None,
+        pricing: Pricing | None = None,
     ):
         self.child_backend = child_backend
-        self.spending_budget = spending_budget
+        self.pricing = pricing
         self.folder, self.backend, self.config, self.metrics = folder, backend, config, metrics
         self.calls = self.tokens = 0
         self.budget_lock = Lock()
+        self.openai_stop_reason: str | None = None
 
     def time_left(self) -> float:
         if self.config.deadline is None:
@@ -208,14 +209,8 @@ class AgentLoop:
                 or self.tokens + reserved > self.config.max_tokens
             ):
                 raise BudgetExhausted("Global model calls or token budget exhausted")
-            cost_reservation = None
-            if self.spending_budget is not None:
-                # The server context window is a conservative bound even if token estimates drift.
-                cost_reservation = self.spending_budget.reserve(
-                    backend.model,
-                    self.config.context_window,
-                    self.config.max_output_tokens,
-                )
+            if self.openai_stop_reason is not None:
+                raise BudgetExhausted(self.openai_stop_reason)
             self.calls += 1
             sequence = self.calls
             self.tokens += reserved
@@ -235,7 +230,7 @@ class AgentLoop:
                     "candidate_version": session.candidate_version,
                     "prompt_tokens_checked": count,
                     "thinking": thinking,
-                    **({"requested_model": backend.model} if self.spending_budget else {}),
+                    **({"requested_model": backend.model} if self.pricing else {}),
                 },
             )
             timeout = self.time_left()
@@ -251,23 +246,20 @@ class AgentLoop:
             raise
         finally:
             usage = result.usage if result else TokenUsage()
+            cost = (
+                self.pricing.from_usage(result.actual_model, usage, result.service_tier)
+                if self.pricing is not None and result is not None
+                else None
+            )
             with self.budget_lock:
                 if usage.total_tokens is not None:
                     self.tokens += usage.total_tokens - reserved
-            cost = None
-            if self.spending_budget is not None:
-                assert cost_reservation is not None
-                if result is not None:
-                    cost = self.spending_budget.pricing.from_usage(
-                        result.actual_model, usage, result.service_tier
-                    )
-                self.spending_budget.settle(
-                    cost_reservation,
-                    cost,
-                    str(failure) if failure is not None else None,
-                    attempted=attempted,
-                )
-            if attempted or self.spending_budget is None:
+                if self.pricing is not None and attempted and self.openai_stop_reason is None:
+                    if failure is not None:
+                        self.openai_stop_reason = str(failure)
+                    elif cost is None:
+                        self.openai_stop_reason = "OpenAI call cost unavailable"
+            if attempted or self.pricing is None:
                 record = LLMCallRecord(
                     request_id,
                     session.task_id,
@@ -295,13 +287,11 @@ class AgentLoop:
                         else None
                     ),
                     http_status=getattr(failure, "status", None),
-                    pricing_version=(
-                        self.spending_budget.pricing.version if self.spending_budget else None
-                    ),
+                    pricing_version=(self.pricing.version if self.pricing else None),
                     cost=cost,
                 )
                 self.metrics.record_llm_call(record)
-                if self.spending_budget is not None:
+                if self.pricing is not None:
                     write_json(location / "usage-cost.json", record.openai_record())
 
     def message(self, session: AgentSession, role: str, content: str) -> None:
@@ -317,7 +307,7 @@ class AgentLoop:
     ):
         session = AgentSession(role, task_id, uuid4().hex, [], version)
         (self.folder / "agents").mkdir(exist_ok=True)
-        if self.spending_budget is not None and role == AgentRole.CHILD:
+        if self.pricing is not None and role == AgentRole.CHILD:
             with self.metrics.lock:
                 self.metrics.child_sessions.add(session.session_id)
         self.metrics.event(
@@ -359,7 +349,7 @@ class AgentLoop:
         pending_variables: Callable,
         finish_cell: Callable,
     ) -> object:
-        if self.spending_budget is not None:
+        if self.pricing is not None:
             self.metrics.record_agent_step(session.role, session.task_id, step)
         reply = self.call(session)
         self.message(session, "assistant", reply.content)
@@ -383,7 +373,7 @@ class AgentLoop:
             try:
                 result, snapshot = repl.execute(code, execution_id, pending_variables)
             except Exception as error:
-                if self.spending_budget is not None and str(error) in {
+                if self.pricing is not None and str(error) in {
                     "Python execution timed out",
                     "Python worker did not read its reply",
                 }:

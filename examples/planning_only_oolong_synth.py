@@ -5,7 +5,6 @@ import json
 import subprocess
 import time
 from dataclasses import replace
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from benchmarks.oolong_synth import (
@@ -31,7 +30,6 @@ from rlm.supervised_rlm.pricing import (
     ROOT_MODEL,
     SUB_MODEL,
     Pricing,
-    SpendingBudget,
     summarize_benchmark,
 )
 from rlm.supervised_rlm.storage import write_json
@@ -43,16 +41,6 @@ def positive_integer(value: str) -> int:
     number = int(value)
     if number < 1:
         raise argparse.ArgumentTypeError("expected a positive integer")
-    return number
-
-
-def positive_dollars(value: str) -> Decimal:
-    try:
-        number = Decimal(value)
-    except InvalidOperation:
-        raise argparse.ArgumentTypeError("expected a positive dollar amount") from None
-    if not number.is_finite() or number <= 0:
-        raise argparse.ArgumentTypeError("expected a positive dollar amount")
     return number
 
 
@@ -76,7 +64,6 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--proxy", help="Explicit namespace proxy URL")
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--deadline-seconds", type=positive_integer, default=3600)
-    parser.add_argument("--max-case-cost-usd", type=positive_dollars, default=Decimal("5"))
     parser.add_argument(
         "--pricing-config", type=Path, help="Override the audited standard pricing JSON"
     )
@@ -105,7 +92,7 @@ def run_case(
     manifest: dict,
     runtime: SessionRuntime,
     config: RunConfig,
-    budget: SpendingBudget,
+    pricing: Pricing,
 ):
     case_dir = runtime.folder
     started = time.perf_counter_ns()
@@ -122,12 +109,10 @@ def run_case(
     cost, behavior = runtime.metrics.openai_summary()
     cost.update(
         {
-            "pricing_version": budget.pricing.version,
+            "pricing_version": pricing.version,
             "known_cost_lower_bound_usd": cost["total_cost_usd"],
             "confirmed_dashboard_charge_usd": None,
-            "safety_limit_usd": str(budget.limit),
-            "unresolved_reservation_usd": str(budget.unresolved),
-            "request_stop_reason": budget.stop_reason,
+            "request_stop_reason": runtime.loop.openai_stop_reason,
         }
     )
     evaluation_started = time.perf_counter_ns()
@@ -205,7 +190,6 @@ def run(args: argparse.Namespace) -> int:
             "sub_reasoning_effort": args.sub_reasoning_effort,
             "harness": config,
             "deadline_seconds": args.deadline_seconds,
-            "max_case_cost_usd": str(args.max_case_cost_usd),
             "case_limit": args.case_limit,
             "dry_run": args.dry_run,
             "case_ids": [case.identity["id"] for case in cases],
@@ -242,9 +226,8 @@ def run(args: argparse.Namespace) -> int:
             )
             preflight_passed = True
             for (case, question, context), metadata in zip(inputs, selected, strict=True):
-                budget = SpendingBudget(pricing, args.max_case_cost_usd)
                 case_dir = args.out / f"case-{case.identity['id']}"
-                runtime = SessionRuntime(root, case_dir, child_backend=sub, spending_budget=budget)
+                runtime = SessionRuntime(root, case_dir, child_backend=sub, pricing=pricing)
                 result, cost, interrupted = run_case(
                     case,
                     question,
@@ -252,11 +235,11 @@ def run(args: argparse.Namespace) -> int:
                     metadata,
                     runtime,
                     replace(config, deadline=time.time() + args.deadline_seconds),
-                    budget,
+                    pricing,
                 )
                 results.append(result)
                 costs.append(cost)
-                if interrupted or budget.stop_reason or result["outcome"] == "FAILED":
+                if interrupted or runtime.loop.openai_stop_reason or result["outcome"] == "FAILED":
                     break
     except (OpenAICallError, ValueError) as error:
         if preflight_passed:

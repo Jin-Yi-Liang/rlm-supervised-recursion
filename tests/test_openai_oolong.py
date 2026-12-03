@@ -16,10 +16,9 @@ from rlm.supervised_rlm.pricing import (
     ROOT_MODEL,
     SUB_MODEL,
     Pricing,
-    SpendingBudget,
     summarize_benchmark,
 )
-from rlm.supervised_rlm.schemas import AgentRole, BudgetExhausted
+from rlm.supervised_rlm.schemas import AgentRole
 
 arrow = pytest.importorskip("pyarrow")
 pytest.importorskip("tiktoken")
@@ -131,29 +130,10 @@ def test_concurrent_cost_aggregation_and_duplicate_event(tmp_path):
     assert summarize_benchmark([case], expected_cases=2)["mean_api_cost_usd"] is None
 
 
-def test_budget_reserves_before_concurrent_calls_and_holds_unknown_cost():
-    pricing = Pricing()
-    max_cost = pricing.cost(ROOT_MODEL, 400000, 0, 4096).total_cost_usd
-    budget = SpendingBudget(pricing, max_cost * 2)
-    barrier = Barrier(4)
-
-    def try_reserve(_):
-        barrier.wait(timeout=5)
-        try:
-            return budget.reserve(ROOT_MODEL, 400000, 4096)
-        except BudgetExhausted:
-            return None
-
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        reservations = list(pool.map(try_reserve, range(4)))
-    assert reservations.count(max_cost) == 2
-    assert budget.in_flight == max_cost * 2
-    budget.settle(max_cost, None, "OpenAI timeout", attempted=True)
-    assert budget.unresolved == max_cost
-    budget.settle(max_cost, None, None, attempted=False)
-    assert budget.in_flight == 0
-    with pytest.raises(BudgetExhausted, match="timeout"):
-        budget.reserve(SUB_MODEL, 400000, 4096)
+def test_runner_has_no_per_case_usd_cap():
+    with pytest.raises(SystemExit) as error:
+        arguments(["--out", "unused", "--dry-run", "--max-case-cost-usd", "5"])
+    assert error.value.code == 2
 
 
 @pytest.fixture
@@ -389,11 +369,10 @@ def test_unknown_and_failed_calls_are_accounted(
 
     sdk_factory(monkeypatch, handler)
     cfg = RunConfig()
-    budget = SpendingBudget(Pricing(), Decimal(5))
     with OpenAIBackend(
         ROOT_MODEL, proxy=PROXY, reasoning_effort="medium", max_output_tokens=4096
     ) as client:
-        runtime = SessionRuntime(client, tmp_path, spending_budget=budget)
+        runtime = SessionRuntime(client, tmp_path, pricing=Pricing())
         outcome = runtime.solve("question", "data", cfg)
     case, _ = runtime.metrics.openai_summary()
     assert case["unknown_cost_calls"] == (0 if known else 1)
@@ -405,9 +384,9 @@ def test_unknown_and_failed_calls_are_accounted(
     data = json.loads(next(tmp_path.glob("wire/*/usage-cost.json")).read_text())
     assert (data["total_cost_usd"] is not None) is known
     assert data["success"] is (scenario == "no_usage")
-    assert budget.stop_reason
+    assert runtime.loop.openai_stop_reason
     if not known:
-        assert budget.unresolved > 0 and data["cost_status"] == "unavailable"
+        assert data["cost_status"] == "unavailable"
     for path in tmp_path.rglob("*.json"):
         assert MOCK_CREDENTIAL not in path.read_text()
 
