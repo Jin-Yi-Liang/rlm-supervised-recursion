@@ -35,6 +35,13 @@ from rlm.supervised_rlm.pricing import (
 from rlm.supervised_rlm.storage import write_json
 
 DEFAULT_DATASET = Path("/workspace/rlm-repro/data/raw/oolong_synth_paper/data")
+DEFAULT_GPT5_HARNESS = RunConfig(
+    context_window=CONTEXT_WINDOW,
+    max_output_tokens=MAX_OUTPUT_TOKENS,
+    max_root_steps=30,
+    max_child_steps=30,
+    model_request_timeout=300,
+)
 
 
 def positive_integer(value: str) -> int:
@@ -58,7 +65,7 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--root-reasoning-effort", choices=REASONING_EFFORTS, default="medium")
     parser.add_argument("--sub-reasoning-effort", choices=REASONING_EFFORTS, default="medium")
     parser.add_argument(
-        "--max-output-tokens", type=positive_integer, default=RunConfig().max_output_tokens
+        "--max-output-tokens", type=positive_integer, default=DEFAULT_GPT5_HARNESS.max_output_tokens
     )
     parser.add_argument("--base-url", choices=(BASE_URL,), default=BASE_URL)
     parser.add_argument("--proxy", help="Explicit namespace proxy URL")
@@ -173,7 +180,7 @@ def run(args: argparse.Namespace) -> int:
     cases = cases[: args.case_limit]
     inputs = list(read_inputs(cases))
     pricing = Pricing.load(args.pricing_config) if args.pricing_config else Pricing()
-    config = RunConfig(context_window=CONTEXT_WINDOW, max_output_tokens=args.max_output_tokens)
+    config = replace(DEFAULT_GPT5_HARNESS, max_output_tokens=args.max_output_tokens)
     args.out.mkdir(parents=True, mode=0o700, exist_ok=False)
     write_json(
         args.out / "config.json",
@@ -191,6 +198,7 @@ def run(args: argparse.Namespace) -> int:
             "harness": config,
             "deadline_seconds": args.deadline_seconds,
             "case_limit": args.case_limit,
+            "benchmark_total_cases": manifest["available_case_count"],
             "dry_run": args.dry_run,
             "case_ids": [case.identity["id"] for case in cases],
         },

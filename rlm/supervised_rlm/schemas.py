@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass, field
 from enum import StrEnum
+from math import isfinite
 from typing import Generic, TypeVar
 
 
@@ -76,6 +77,7 @@ class RunConfig:
     max_parallel_children: int = 4
     execution_timeout: float = 45
     deadline: float | None = None
+    model_request_timeout: float = 600
 
     def __post_init__(self):
         for name in (
@@ -93,6 +95,8 @@ class RunConfig:
                 raise ValueError(f"{name} must be a positive integer")
         if not 0 < self.max_output_tokens < self.context_window or self.execution_timeout <= 0:
             raise ValueError("Invalid model context or execution limits")
+        if not isfinite(self.model_request_timeout) or self.model_request_timeout <= 0:
+            raise ValueError("model_request_timeout must be positive and finite")
 
 
 @dataclass(frozen=True)

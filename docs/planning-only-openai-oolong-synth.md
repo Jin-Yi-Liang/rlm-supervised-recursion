@@ -10,12 +10,12 @@
 | Reasoning effort | Root 为 medium，子模型的值未在公开配置中核实 | Root 和 Child 均为 medium，Child 的值是预实验设定 |
 | 采样与接口 | GPT-5 使用默认采样参数，费用按 OpenAI 计算 | 官方 Chat Completions，省略 temperature、top_p 等采样参数 |
 | 上下文窗口 | 论文图 1 以 272K 标记 GPT-5 输入边界 | 官方两个快照的总上下文均为 400,000，输出上限均为 128,000 |
-| 单请求输出 | 对应主表的生成上限未核实 | 两者均使用 Plan-RLM 的 4,096，包含推理 Token，可用 `--max-output-tokens` 调整 |
+| 单请求输出 | 对应主表的生成上限未核实 | 两者均为 128,000，包含推理 Token，可用 `--max-output-tokens` 调整 |
 | 数据 | TREC-Coarse，131K，50 题 | 官方 validation，`trec_coarse`，`context_len=131072`，固定数据修订，本地 50 题 |
 | 样本 | 公开材料未给出这组 GPT-5 实验的逐题 ID 和顺序 | 固定数据的原始行序，默认首题 `17000208` |
 | 评分 | 原始 OOLONG Score，数字按误差指数衰减 | 固定官方 OOLONG-Synth 评分器，无模型裁判 |
-| 执行方式 | 主表 RLM 深度为 1，子调用为独立 LM 调用 | Plan-RLM 完整 Child Agent，24 Root steps、每个 Child 20 steps、并发 4、480 次请求、2M Token 共用预算 |
-| 超时和费用预算 | 对应主表的请求超时和单题预算未核实 | 原运行时每次请求上限 600 秒，REPL 每格 45 秒，单题默认 3,600 秒 |
+| 执行方式 | 主表 RLM 深度为 1，子调用为独立 LM 调用 | Plan-RLM 完整 Child Agent，Root 30 steps、每个 Child 30 steps、并发 4、480 次请求、2M Token 共用预算 |
+| 超时和费用预算 | 对应主表的请求超时和单题预算未核实 | 模型 HTTP 请求超时 300 秒，REPL 每格 45 秒，单题默认 3,600 秒 |
 
 论文 v3 主表的原版 RLM 深度 1 给出 OOLONG 56.0，以及每题 API 费用 0.43 ± 0.85 USD。公开推理库的论文时期版本未提供这个实验的 50 题 ID 文件。后续公开的 Qwen3-30B 配置使用 validation 131072、25 个样本，可作为数据分组旁证。 [RLM 论文 §3–4](https://arxiv.org/html/2512.24601v3#S3) · [RLM 早期版本的评分说明](https://arxiv.org/html/2512.24601v1#S2.SS1) · [论文时期推理库](https://github.com/alexzhang13/rlm/tree/03a1774e72cc2341753d7aa2c107928b036fab0f) · [后续 Qwen 评测配置](https://github.com/alexzhang13/rlm/blob/d04208afbad29ca675ab13478c40ee8bebc84bfe/training/configs/rlm-qwen3-30b-example.toml#L93)
 

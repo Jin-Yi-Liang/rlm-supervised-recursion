@@ -165,11 +165,11 @@ class AgentLoop:
 
     def time_left(self) -> float:
         if self.config.deadline is None:
-            return 600
+            return self.config.model_request_timeout
         remaining = self.config.deadline - time.time()
         if remaining <= 2:
             raise BudgetExhausted("Run deadline reached")
-        return min(600, remaining - 1)
+        return min(self.config.model_request_timeout, remaining - 1)
 
     def backend_for(self, role: AgentRole) -> Backend:
         if role == AgentRole.CHILD and self.child_backend is not None:

@@ -272,9 +272,9 @@ submit_candidate("result")
             "service_tier",
             "store",
         }
-        assert body["max_completion_tokens"] == 4096 and not body["store"]
+        assert body["max_completion_tokens"] == 128000 and not body["store"]
         assert body["service_tier"] == "default"
-        assert request.extensions["timeout"]["read"] <= 600
+        assert request.extensions["timeout"]["read"] == 300
         assert GOLD not in request.content.decode()
         assert "TRAINING-ONLY-LABELS" not in request.content.decode()
         assert CONTEXT not in request.content.decode()
@@ -284,7 +284,7 @@ submit_candidate("result")
             assert role["goal"] == QUESTION and body["model"] == ROOT_MODEL
             assert body["reasoning_effort"] == "medium"
             return completion(request, content=f"```repl\n{root_code}```")
-        assert body["model"] == SUB_MODEL and body["reasoning_effort"] == "low"
+        assert body["model"] == SUB_MODEL and body["reasoning_effort"] == "medium"
         sub_barrier.wait(timeout=10)
         return completion(request, content=f"```repl\n{child_code}```")
 
@@ -301,10 +301,14 @@ submit_candidate("result")
         PROXY,
         "--case-limit",
         "1",
-        "--sub-reasoning-effort",
-        "low",
     ]
     assert run(arguments(options)) == 0
+    config = json.loads((out / "config.json").read_text())
+    assert config["benchmark_total_cases"] == 2 and config["case_limit"] == 1
+    assert config["harness"]["context_window"] == 400000
+    assert config["harness"]["max_output_tokens"] == 128000
+    assert config["harness"]["max_root_steps"] == config["harness"]["max_child_steps"] == 30
+    assert config["harness"]["model_request_timeout"] == 300
     assert model_calls == [ROOT_MODEL, SUB_MODEL, SUB_MODEL]
     assert probes == [ROOT_MODEL, SUB_MODEL]
     assert tokenizers[0] == [ROOT_MODEL, SUB_MODEL] and set(tokenizers[1]) == {
@@ -330,6 +334,8 @@ submit_candidate("result")
         assert call["provider_response_id"] == "chatcmpl-mock"
         assert call["provider_request_id"] == "req-mock"
         assert call["requested_model"] == call["actual_model"]
+        transport = json.loads((entry.parent / "transport.json").read_text())
+        assert transport["timeout_seconds"] == 300
     for path in out.rglob("*"):
         if path.is_file():
             assert MOCK_CREDENTIAL not in path.read_text()
