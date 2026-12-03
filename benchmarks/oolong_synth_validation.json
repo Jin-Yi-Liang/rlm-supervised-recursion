@@ -1,0 +1,42 @@
+{
+  "dataset": "oolongbench/oolong-synth",
+  "revision": "49898a421f4b14f2c9cae084d2d270f930ff4c90",
+  "split": "validation",
+  "files": [
+    {
+      "name": "validation-00000-of-00007.parquet",
+      "size": 100927,
+      "sha256": "707c8228407e54b028e004745dd6804e3675573df7bdbfbbe84e925acf8befc1"
+    },
+    {
+      "name": "validation-00001-of-00007.parquet",
+      "size": 326723,
+      "sha256": "75101cfb9f8edea437106a6458bf7ad65e2b5795ae1c74c9eb9a0262f6346ac8"
+    },
+    {
+      "name": "validation-00002-of-00007.parquet",
+      "size": 328560,
+      "sha256": "38ad97de5e85394c67a2383b0cb9373214210025a048fc99e802a97561b9a457"
+    },
+    {
+      "name": "validation-00003-of-00007.parquet",
+      "size": 184845481,
+      "sha256": "2f5092896af3e25f2582fc754551b7e6d3d0a3a43a3338d8ab37d7ec9001cfe4"
+    },
+    {
+      "name": "validation-00004-of-00007.parquet",
+      "size": 944236216,
+      "sha256": "f3c2e82a0044a1e48c078f523e75c32c46064a4d5690e0bedcee4e58f2a9983c"
+    },
+    {
+      "name": "validation-00005-of-00007.parquet",
+      "size": 79792398,
+      "sha256": "8c0d27a796b471b93cd9323646f80a1b1216f88e16612cfb67df1bbe33dbae4b"
+    },
+    {
+      "name": "validation-00006-of-00007.parquet",
+      "size": 828699227,
+      "sha256": "2cc47c7be03411cf4e898f987193031d93b4743b9ed946478e762bd39221483e"
+    }
+  ]
+}

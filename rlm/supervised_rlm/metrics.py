@@ -8,6 +8,7 @@ from threading import RLock
 from time import perf_counter_ns
 from uuid import uuid4
 
+from rlm.supervised_rlm.pricing import Cost, summarize_case
 from rlm.supervised_rlm.schemas import AgentRole, TaskRecord, TaskStatus
 from rlm.supervised_rlm.storage import serialize, write_json
 
@@ -56,6 +57,59 @@ class LLMCallRecord:
     usage: TokenUsage
     candidate_version: int | None
     reasoning_present: bool = False
+    actual_model: str | None = None
+    provider_response_id: str | None = None
+    provider_request_id: str | None = None
+    service_tier: str | None = None
+    error_kind: str | None = None
+    http_status: int | None = None
+    pricing_version: str | None = None
+    cost: Cost | None = None
+
+    @property
+    def cached_input_tokens(self) -> int | None:
+        cached = self.usage.prompt_cache_hit_tokens
+        if cached is None and self.pricing_version and self.usage.input_tokens is not None:
+            return 0
+        return cached
+
+    def openai_record(self) -> dict:
+        cached = self.cached_input_tokens
+        prompt = self.usage.input_tokens
+        return {
+            **{key: value for key, value in asdict(self).items() if key != "cost"},
+            "role": self.agent_role,
+            "latency_ms": self.duration_ms,
+            "requested_model": self.model,
+            "input_tokens": prompt,
+            "cached_input_tokens": cached,
+            "uncached_input_tokens": prompt - cached
+            if prompt is not None and cached is not None
+            else None,
+            "output_tokens": self.usage.output_tokens,
+            "reasoning_tokens": self.usage.reasoning_tokens,
+            "total_tokens": self.usage.total_tokens,
+            "cost_status": "calculated" if self.cost is not None else "unavailable",
+            **(
+                self.cost.as_dict()
+                if self.cost is not None
+                else {key: None for key in Cost().as_dict()}
+            ),
+        }
+
+
+LEGACY_LLM_FIELDS = (
+    "request_id",
+    "task_id",
+    "agent_role",
+    "model",
+    "duration_ms",
+    "success",
+    "finish_reason",
+    "usage",
+    "candidate_version",
+    "reasoning_present",
+)
 
 
 @dataclass(frozen=True)
@@ -146,6 +200,8 @@ class MetricsCollector:
         self.tools: list[ToolCallRecord] = []
         self.candidates: dict[tuple[str, int, str], CandidateEvent] = {}
         self.step_limits: Counter[AgentRole] = Counter()
+        self.agent_steps: Counter[AgentRole] = Counter()
+        self.child_sessions: set[str] = set()
         self.accepted: set[tuple[str, int]] = set()
         self.phase_times: Counter = Counter()
         self.seen: set[str] = set()
@@ -174,8 +230,42 @@ class MetricsCollector:
     def record_llm_call(self, record: LLMCallRecord) -> None:
         with self.lock:
             if record.request_id not in self.seen:
-                self.event("llm", record, record.request_id)
+                fields = (
+                    record.openai_record()
+                    if record.pricing_version
+                    else {
+                        key: value
+                        for key, value in asdict(record).items()
+                        if key in LEGACY_LLM_FIELDS
+                    }
+                )
+                self.event("llm", fields, record.request_id)
                 self.llm.append(record)
+
+    def record_agent_step(self, role: AgentRole, task_id: str, step: int) -> None:
+        with self.lock:
+            self.agent_steps[role] += 1
+            self.event("agent_step", {"role": role, "task_id": task_id, "step": step})
+
+    def openai_summary(self) -> tuple[dict, dict]:
+        with self.lock:
+            cost = summarize_case(self.llm)
+            behavior = {
+                "root_steps": self.agent_steps[AgentRole.ROOT],
+                "subagent_steps": self.agent_steps[AgentRole.CHILD],
+                "subagent_count": len(self.child_sessions),
+                "root_agent_ms": self.phase_times[AgentRole.ROOT],
+                "subagent_ms_sum": self.phase_times[AgentRole.CHILD],
+                "llm_request_ms_sum": sum(call.duration_ms for call in self.llm),
+                "tool_execution_ms_sum": sum(tool.duration_ms or 0 for tool in self.tools),
+                "python_repl_calls": sum(
+                    tool.tool_name == "execute_python" and tool.executed for tool in self.tools
+                ),
+                "timeout_count": sum(call.error_kind == "timeout" for call in self.llm)
+                + sum(tool.error_code == "EXECUTION_TIMEOUT" for tool in self.tools),
+                "plan_update_count": len(list((self.folder / "plans").glob("v*.json"))),
+            }
+            return cost, behavior
 
     def record_tool_call(self, record: ToolCallRecord) -> None:
         with self.lock:

@@ -140,6 +140,9 @@ Existing `RLM.completion` callers continue to use the standard RLM path.
 See the [Planning-Only RLM development report](docs/planning-only-rlm.md) for the runtime API,
 validation results and the OOLONG-Pairs 32K Case 12 command.
 
+The [official GPT-5 OOLONG-Synth runner](docs/planning-only-openai-oolong-synth.md)
+uses `OPENAI_API_KEY`, an explicit proxy, and reports costs from OpenAI usage.
+
 ## Training
 We provide a simple RL training harness for training RLMs used in this repo (specifically the `local` REPL). The implementation uses no sandboxes for simplicity and slots easily your use case, but an ideal setup would use sandboxes for safety. Training logic is isolated to the [`training/`](https://github.com/alexzhang13/rlm/tree/main/training) folder, which exposes `rlm.RLM` as a [`verifiers`](https://github.com/willccbb/verifiers) `Environment` and plugs straight into [`prime-rl`](https://github.com/PrimeIntellect-ai/prime-rl). See the [training README](https://github.com/alexzhang13/rlm/tree/main/training#readme) for the launch command. The harness uses subprocess-isolated local REPL execution (no cloud sandboxes), matching the `local` environment above.
 

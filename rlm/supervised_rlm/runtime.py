@@ -7,6 +7,7 @@ from uuid import uuid4
 from rlm.supervised_rlm.client import AgentLoop, Backend
 from rlm.supervised_rlm.metrics import MetricsCollector
 from rlm.supervised_rlm.plan_manager import PlanManager
+from rlm.supervised_rlm.pricing import SpendingBudget
 from rlm.supervised_rlm.root_agent import RootAgent
 from rlm.supervised_rlm.schemas import (
     BudgetExhausted,
@@ -24,8 +25,17 @@ from rlm.supervised_rlm.submission import SubmissionRegistry
 class SessionRuntime:
     """One run per output directory. The existing unsupervised RLM API stays independent."""
 
-    def __init__(self, backend: Backend, folder: str | Path):
+    def __init__(
+        self,
+        backend: Backend,
+        folder: str | Path,
+        *,
+        child_backend: Backend | None = None,
+        spending_budget: SpendingBudget | None = None,
+    ):
         self.backend = backend
+        self.child_backend = child_backend
+        self.spending_budget = spending_budget
         self.folder = Path(folder).resolve()
         self.handle: RunHandle | None = None
         self.outcome: RunOutcome | None = None
@@ -49,7 +59,14 @@ class SessionRuntime:
             run_id, objective, request_ref.ref_id, (context_ref.ref_id,)
         )
         self.plan = PlanManager(self.global_task, self.folder, artifacts, config.max_tasks)
-        self.loop = AgentLoop(self.folder, self.backend, config, self.metrics)
+        self.loop = AgentLoop(
+            self.folder,
+            self.backend,
+            config,
+            self.metrics,
+            child_backend=self.child_backend,
+            spending_budget=self.spending_budget,
+        )
         self.submissions = SubmissionRegistry(self.folder, self.plan, self.metrics)
         self.dispatcher = SubAgentDispatcher(self.loop, self.plan, self.submissions)
         self.root = RootAgent(self.loop, self.plan, self.submissions, self.dispatcher)
