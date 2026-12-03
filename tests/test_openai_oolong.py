@@ -272,7 +272,7 @@ submit_candidate("result")
             "service_tier",
             "store",
         }
-        assert body["max_completion_tokens"] == 128000 and not body["store"]
+        assert body["max_completion_tokens"] == 16384 and not body["store"]
         assert body["service_tier"] == "default"
         assert request.extensions["timeout"]["read"] == 300
         assert GOLD not in request.content.decode()
@@ -305,10 +305,21 @@ submit_candidate("result")
     assert run(arguments(options)) == 0
     config = json.loads((out / "config.json").read_text())
     assert config["benchmark_total_cases"] == 2 and config["case_limit"] == 1
-    assert config["harness"]["context_window"] == 400000
-    assert config["harness"]["max_output_tokens"] == 128000
-    assert config["harness"]["max_root_steps"] == config["harness"]["max_child_steps"] == 30
-    assert config["harness"]["model_request_timeout"] == 300
+    assert config["deadline_seconds"] == 3600
+    assert config["harness"] == {
+        "context_window": 65536,
+        "max_output_tokens": 16384,
+        "max_root_steps": 100,
+        "max_child_steps": 100,
+        "max_parallel_children": 4,
+        "max_tasks": 64,
+        "max_model_calls": 1000,
+        "max_tokens": 10000000,
+        "max_cell_tool_calls": 1024,
+        "model_request_timeout": 300,
+        "execution_timeout": 45,
+        "deadline": None,
+    }
     assert model_calls == [ROOT_MODEL, SUB_MODEL, SUB_MODEL]
     assert probes == [ROOT_MODEL, SUB_MODEL]
     assert tokenizers[0] == [ROOT_MODEL, SUB_MODEL] and set(tokenizers[1]) == {

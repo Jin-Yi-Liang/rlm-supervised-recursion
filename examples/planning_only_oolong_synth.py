@@ -19,7 +19,6 @@ from rlm.supervised_rlm import RunConfig, SessionRuntime
 from rlm.supervised_rlm.metrics import elapsed
 from rlm.supervised_rlm.openai_backend import (
     BASE_URL,
-    CONTEXT_WINDOW,
     MAX_OUTPUT_TOKENS,
     REASONING_EFFORTS,
     OpenAIBackend,
@@ -36,11 +35,17 @@ from rlm.supervised_rlm.storage import write_json
 
 DEFAULT_DATASET = Path("/workspace/rlm-repro/data/raw/oolong_synth_paper/data")
 DEFAULT_GPT5_HARNESS = RunConfig(
-    context_window=CONTEXT_WINDOW,
-    max_output_tokens=MAX_OUTPUT_TOKENS,
-    max_root_steps=30,
-    max_child_steps=30,
+    context_window=65_536,
+    max_output_tokens=16_384,
+    max_root_steps=100,
+    max_child_steps=100,
+    max_parallel_children=4,
+    max_tasks=64,
+    max_model_calls=1_000,
+    max_tokens=10_000_000,
+    max_cell_tool_calls=1_024,
     model_request_timeout=300,
+    execution_timeout=45,
 )
 
 
@@ -80,8 +85,9 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.case_id is not None and args.case_limit != 1:
         parser.error("--case-id selects one case and requires --case-limit 1")
-    if args.max_output_tokens > MAX_OUTPUT_TOKENS:
-        parser.error(f"--max-output-tokens cannot exceed {MAX_OUTPUT_TOKENS}")
+    max_output = min(MAX_OUTPUT_TOKENS, DEFAULT_GPT5_HARNESS.context_window - 1)
+    if args.max_output_tokens > max_output:
+        parser.error(f"--max-output-tokens cannot exceed {max_output} with this context window")
     if not args.dry_run and not args.proxy:
         parser.error("--proxy is required for OpenAI execution")
     return args
