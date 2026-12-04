@@ -233,7 +233,10 @@ def dataset(tmp_path):
     return source, shard
 
 
-def test_mock_run_one_case_with_two_parallel_children(tmp_path, monkeypatch, dataset, tokenizers):
+@pytest.mark.parametrize("sub_model", [SUB_MODEL, ROOT_MODEL])
+def test_mock_run_one_case_with_two_parallel_children(
+    tmp_path, monkeypatch, dataset, tokenizers, sub_model
+):
     source, shard = dataset
     original_hash = hashlib.sha256(shard.read_bytes()).hexdigest()
     sub_barrier = Barrier(2)
@@ -284,7 +287,7 @@ submit_candidate("result")
             assert role["goal"] == QUESTION and body["model"] == ROOT_MODEL
             assert body["reasoning_effort"] == "medium"
             return completion(request, content=f"```repl\n{root_code}```")
-        assert body["model"] == SUB_MODEL and body["reasoning_effort"] == "medium"
+        assert body["model"] == sub_model and body["reasoning_effort"] == "medium"
         sub_barrier.wait(timeout=10)
         return completion(request, content=f"```repl\n{child_code}```")
 
@@ -302,9 +305,12 @@ submit_candidate("result")
         "--case-limit",
         "1",
     ]
+    if sub_model == ROOT_MODEL:
+        options.extend(["--sub-model", sub_model])
     assert run(arguments(options)) == 0
     config = json.loads((out / "config.json").read_text())
     assert config["benchmark_total_cases"] == 2 and config["case_limit"] == 1
+    assert config["root_model"] == ROOT_MODEL and config["sub_model"] == sub_model
     assert config["deadline_seconds"] == 3600
     assert config["harness"] == {
         "context_window": 400000,
@@ -320,12 +326,10 @@ submit_candidate("result")
         "execution_timeout": 45,
         "deadline": None,
     }
-    assert model_calls == [ROOT_MODEL, SUB_MODEL, SUB_MODEL]
-    assert probes == [ROOT_MODEL, SUB_MODEL]
-    assert tokenizers[0] == [ROOT_MODEL, SUB_MODEL] and set(tokenizers[1]) == {
-        ROOT_MODEL,
-        SUB_MODEL,
-    }
+    assert model_calls == [ROOT_MODEL, sub_model, sub_model]
+    assert probes == [ROOT_MODEL, sub_model]
+    assert tokenizers[0] == [ROOT_MODEL, sub_model]
+    assert set(tokenizers[1]) == {ROOT_MODEL, sub_model}
     assert hashlib.sha256(shard.read_bytes()).hexdigest() == original_hash
     assert list(out.glob("case-*")) == [out / "case-67"]
     row = out / "case-67"
@@ -340,6 +344,16 @@ submit_candidate("result")
     assert metrics["root_steps"] == 1 and metrics["subagent_steps"] == 2
     assert metrics["subagent_count"] == 2 and metrics["python_repl_calls"] == 3
     assert metrics["plan_update_count"] == 1 and metrics["task_submission_count"] == 2
+    costs = json.loads((row / "cost_summary.json").read_text())
+    root_cost = Decimal("0.00235")
+    child_cost = Decimal("0.00470") if sub_model == ROOT_MODEL else Decimal("0.00094")
+    assert Decimal(costs["root_cost_usd"]) == root_cost
+    assert Decimal(costs["sub_cost_usd"]) == child_cost
+    assert Decimal(costs["total_cost_usd"]) == root_cost + child_cost
+    assert set(costs["cost_by_model"]) == {ROOT_MODEL, sub_model}
+    if sub_model == ROOT_MODEL:
+        both = costs["cost_by_model"][ROOT_MODEL]
+        assert both["llm_calls"] == 3 and Decimal(both["total_cost_usd"]) == root_cost + child_cost
     for entry in row.glob("wire/*/usage-cost.json"):
         call = json.loads(entry.read_text())
         assert call["provider_response_id"] == "chatcmpl-mock"

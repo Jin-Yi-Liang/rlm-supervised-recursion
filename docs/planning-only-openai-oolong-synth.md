@@ -50,6 +50,8 @@ uv run --locked --extra openai-oolong python -m examples.planning_only_oolong_sy
   --out /workspace/rlm-supervised-recursion/runs/oolong-synth-131k-gpt5-pilot
 ```
 
+在 Root 和 Subagent 都使用 GPT-5 的对照实验中，加入 `--sub-model gpt-5-2025-08-07`。费用仍按实际模型和角色汇总。
+
 另获全量实验授权后，使用相同命令，移除 `--case-id 17000208`，把 `--case-limit 1` 改成 `--case-limit 50`，并指定新输出目录。固定的两个快照均计划于 2026-12-11 停用。请在执行当日核验快照可用性和标准费率。 [OpenAI 停用计划](https://developers.openai.com/api/docs/deprecations) · [GPT-5](https://developers.openai.com/api/docs/models/gpt-5) · [GPT-5 mini](https://developers.openai.com/api/docs/models/gpt-5-mini)
 
 ## 日志和统计口径

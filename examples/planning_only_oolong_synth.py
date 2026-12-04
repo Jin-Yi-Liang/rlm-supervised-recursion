@@ -67,7 +67,7 @@ def arguments(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--case-id", type=int)
     parser.add_argument("--case-limit", type=positive_integer, default=1)
     parser.add_argument("--root-model", choices=(ROOT_MODEL,), default=ROOT_MODEL)
-    parser.add_argument("--sub-model", choices=(SUB_MODEL,), default=SUB_MODEL)
+    parser.add_argument("--sub-model", choices=(SUB_MODEL, ROOT_MODEL), default=SUB_MODEL)
     parser.add_argument("--root-reasoning-effort", choices=REASONING_EFFORTS, default="medium")
     parser.add_argument("--sub-reasoning-effort", choices=REASONING_EFFORTS, default="medium")
     parser.add_argument(
