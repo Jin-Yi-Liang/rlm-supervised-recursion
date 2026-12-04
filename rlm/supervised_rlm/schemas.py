@@ -286,6 +286,14 @@ class TaskDispatchOutcome:
 
 
 @dataclass(frozen=True)
+class TracebackFrame:
+    cell_number: int
+    line_number: int
+    function_name: str
+    source_line: str | None
+
+
+@dataclass(frozen=True)
 class ExecutionResult:
     execution_id: str
     success: bool
@@ -293,6 +301,8 @@ class ExecutionResult:
     stderr: str
     error_type: str | None
     error_message: str | None
+    traceback: tuple[TracebackFrame, ...] = ()
+    traceback_omitted: int = 0
 
 
 @dataclass(frozen=True)

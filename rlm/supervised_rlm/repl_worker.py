@@ -44,6 +44,7 @@ OUTPUT = sys.stdout
 MAX_MESSAGE = 48 * 1024 * 1024
 MAX_STDIO = 64 * 1024
 MAX_SNAPSHOT = 24 * 1024 * 1024
+MAX_TRACEBACK_FRAMES = 8
 
 
 def restrict_process():
@@ -182,6 +183,36 @@ def freeze_submission(namespace, protected, names):
     return values
 
 
+def capture_error_frames(error, cell_names):
+    """Keep the innermost REPL frames without collecting host paths or frame locals."""
+    frames = collections.deque(maxlen=MAX_TRACEBACK_FRAMES)
+    count = 0
+    trace = error.__traceback__
+    while trace is not None:
+        code = trace.tb_frame.f_code
+        if code.co_filename in cell_names:
+            frames.append(
+                {
+                    "source_name": code.co_filename,
+                    "line_number": trace.tb_lineno,
+                    "function_name": code.co_name[:120],
+                }
+            )
+            count += 1
+        trace = trace.tb_next
+    if not frames and isinstance(error, SyntaxError):
+        if error.filename in cell_names and error.lineno is not None:
+            frames.append(
+                {
+                    "source_name": error.filename,
+                    "line_number": error.lineno,
+                    "function_name": "<module>",
+                }
+            )
+            count = 1
+    return list(frames), count - len(frames)
+
+
 def main():
     INPUT.reconfigure(encoding="utf-8")
     OUTPUT.reconfigure(encoding="utf-8")
@@ -197,18 +228,23 @@ def main():
     if config["context_ref"] is not None:
         protected["context_ref"] = config["context_ref"]
     namespace = protected.copy()
+    cell_names = set()
     while (message := receive()) is not None:
         out, err = BoundedOutput(), BoundedOutput()
         error_type = error_message = None
+        error_frames, omitted_frames = [], 0
+        source_name = message["source_name"]
+        cell_names.add(source_name)
         snapshot = None
         try:
             with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-                exec(compile(message["code"], "<planning-repl>", "exec"), namespace)
+                exec(compile(message["code"], source_name, "exec"), namespace)
                 names = proxy("pending_submission_variables")()
                 if names:
                     snapshot = freeze_submission(namespace, protected, names)
         except BaseException as error:
             error_type, error_message = type(error).__name__, str(error)[:4096]
+            error_frames, omitted_frames = capture_error_frames(error, cell_names)
         finally:
             namespace.update(protected)
         send(
@@ -220,6 +256,8 @@ def main():
                 "stderr": err.getvalue(),
                 "error_type": error_type,
                 "error_message": error_message,
+                "error_frames": error_frames,
+                "omitted_frames": omitted_frames,
                 "snapshot": snapshot,
             }
         )

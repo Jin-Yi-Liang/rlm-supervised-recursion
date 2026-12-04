@@ -8,7 +8,7 @@ from openai import OpenAI
 
 from examples.planning_only_case12 import DeepSeekFlashClient
 from rlm.supervised_rlm import QwenClient, RunConfig, SessionRuntime
-from rlm.supervised_rlm.client import ModelReply
+from rlm.supervised_rlm.client import AgentLoop, ModelReply
 from rlm.supervised_rlm.metrics import (
     LLMCallRecord,
     MetricsCollector,
@@ -16,7 +16,7 @@ from rlm.supervised_rlm.metrics import (
     ToolCallRecord,
 )
 from rlm.supervised_rlm.repl import REPLRuntime
-from rlm.supervised_rlm.schemas import AgentRole, ContractError, TaskStatus
+from rlm.supervised_rlm.schemas import AgentRole, ContractError, TaskStatus, TracebackFrame
 
 
 def block(code):
@@ -120,6 +120,76 @@ def test_worker_disallows_file_access_and_keeps_namespace(tmp_path):
         assert result.error_type == "NameError"
         result, _ = repl.execute("assert x == 3", "last", lambda: False)
         assert result.success
+
+
+def test_repl_traceback_reaches_child_model_and_session_log(tmp_path):
+    source = 'return r"(?:\\s+\\w+){0,2}\\s+(?:{})".format("river")'
+    setup = f"def match_location():\n    {source}\ndef classify():\n    return match_location()"
+    model = ScriptedModel(
+        {
+            ("CHILD", "shard"): [
+                "print('a' * 6000)\n```\n```repl\nprint('b' * 6000)\n```\n```repl\nclassify()",
+                "assert len(context) == 1",
+            ],
+        }
+    )
+    metrics = MetricsCollector(tmp_path, "traceback")
+    loop = AgentLoop(tmp_path, model, RunConfig(), metrics)
+    session = loop.start(AgentRole.CHILD, "shard", "Run Python", {"input": "sample"})
+    with REPLRuntime(AgentRole.CHILD, "shard", ["sample"], {}, metrics, 5) as repl:
+        result, _ = repl.execute(setup, "define-functions", lambda: False)
+        assert result.success and result.traceback == ()
+        loop.turn(session, repl, 1, lambda: False, lambda *_: (None, ""))
+        failure = session.history[-1].result
+        assert failure.traceback == (
+            TracebackFrame(4, 1, "<module>", "classify()"),
+            TracebackFrame(1, 4, "classify", "    return match_location()"),
+            TracebackFrame(1, 2, "match_location", f"    {source}"),
+        )
+        assert failure.error_type == "KeyError" and failure.error_message == "'0,2'"
+        assert failure.traceback_omitted == 0
+        loop.turn(session, repl, 2, lambda: False, lambda *_: (None, ""))
+        assert session.history[-1].result.success
+
+    observation = model.calls[1][1][-1]["content"]
+    assert observation.startswith("REPL block 3 failed\nTraceback (most recent call last):")
+    assert "REPL cell 1, line 2, in match_location" in observation
+    assert source in observation and "KeyError: '0,2'" in observation
+    assert "repl_worker.py" not in observation
+    assert len(observation) <= 9000
+    trace_path = tmp_path / "agents" / f"{session.session_id}.jsonl"
+    log = [json.loads(line) for line in trace_path.read_text().splitlines()]
+    saved = [line["execution"]["result"] for line in log if "execution" in line]
+    assert saved[2]["traceback"][-1] == {
+        "cell_number": 1,
+        "line_number": 2,
+        "function_name": "match_location",
+        "source_line": f"    {source}",
+    }
+
+
+def test_repl_traceback_locates_syntax_errors_and_keeps_innermost_frames(tmp_path):
+    metrics = MetricsCollector(tmp_path, "traceback")
+    with REPLRuntime(AgentRole.ROOT, "root", [], {}, metrics, 5) as repl:
+        result, _ = repl.execute("value = 1\nif True print(value)", "syntax", lambda: False)
+        assert result.error_type == "SyntaxError"
+        assert result.traceback == (TracebackFrame(1, 2, "<module>", "if True print(value)"),)
+
+        code = (
+            "def descend(depth):\n"
+            "    if depth:\n"
+            "        return descend(depth - 1)\n"
+            "    raise ValueError('reached the bottom')\n"
+            "descend(20)"
+        )
+        result, _ = repl.execute(code, "deep", lambda: False)
+        assert result.error_type == "ValueError"
+        assert result.error_message == "reached the bottom"
+        assert len(result.traceback) == 8
+        assert result.traceback_omitted == 14
+        assert result.traceback[-1] == TracebackFrame(
+            2, 4, "descend", "    raise ValueError('reached the bottom')"
+        )
 
 
 def test_global_budget_produces_incomplete_metrics(tmp_path):

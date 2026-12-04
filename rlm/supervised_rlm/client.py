@@ -22,7 +22,13 @@ from rlm.supervised_rlm.metrics import (
 )
 from rlm.supervised_rlm.pricing import Pricing
 from rlm.supervised_rlm.repl import REPLRuntime
-from rlm.supervised_rlm.schemas import AgentRole, BudgetExhausted, RunConfig, TraceRecord
+from rlm.supervised_rlm.schemas import (
+    AgentRole,
+    BudgetExhausted,
+    ExecutionResult,
+    RunConfig,
+    TraceRecord,
+)
 from rlm.supervised_rlm.storage import serialize, write_json, write_text
 from rlm.utils.parsing import find_code_blocks
 
@@ -143,6 +149,35 @@ class AgentSession:
     messages: list[Message]
     candidate_version: int | None = None
     history: list[TraceRecord] = field(default_factory=list)
+
+
+def format_repl_failure(result: ExecutionResult, block_number: int, limit: int) -> str:
+    heading = f"REPL block {block_number} failed"
+    error = f"{result.error_type}: {result.error_message}"
+    if not result.traceback:
+        return f"{heading}\n{error}"[:limit]
+
+    # Reserve room for the innermost frame and the exception even when a turn has many blocks.
+    if len(error) > limit // 2:
+        error = error[: limit // 2 - 1] + "…"
+    traceback_header = "Traceback (most recent call last):"
+    remaining = limit - len(heading) - len(traceback_header) - len(error) - 70
+    frames = []
+    for frame in reversed(result.traceback):
+        entry = (
+            f"  REPL cell {frame.cell_number}, line {frame.line_number}, in {frame.function_name}"
+        )
+        if frame.source_line:
+            entry += f"\n    {frame.source_line.strip()}"
+        if len(entry) > remaining:
+            if not frames:
+                frames.append(entry[: remaining - 1] + "…")
+            break
+        frames.append(entry)
+        remaining -= len(entry) + 1
+    omitted = result.traceback_omitted + len(result.traceback) - len(frames)
+    notice = [f"  … {omitted} earlier REPL frame(s) omitted"] if omitted else []
+    return "\n".join([heading, traceback_header, *notice, *reversed(frames), error])
 
 
 class AgentLoop:
@@ -356,6 +391,7 @@ class AgentLoop:
         code_response = re.sub(r"(?m)^```python[ \t]*$", "```repl", reply.content)
         blocks = find_code_blocks(code_response)
         outputs = []
+        failures = []
         outcome = None
         if not blocks:
             if "```" in reply.content:
@@ -365,7 +401,7 @@ class AgentLoop:
                     "The response reached the token limit without a complete REPL block."
                 )
             outputs.append("Use a fenced repl block with valid Python and the provided tools.")
-        for code in blocks[:8]:
+        for block_number, code in enumerate(blocks[:8], 1):
             execution_id = uuid4().hex
             started = perf_counter_ns()
             result = None
@@ -403,11 +439,17 @@ class AgentLoop:
                 print(serialize({"execution": trace}), file=stream)
             output = (result.stdout + result.stderr)[:4200]
             if not result.success:
-                output += f"\n{result.error_type}: {result.error_message}"
+                failures.append((block_number, result))
             outcome, detail = finish_cell(result, snapshot)
             outputs.append(output + ("\n" + detail if detail else ""))
             if outcome is not None:
                 break
+        if failures:
+            limit = min(6000, 8000 // len(failures))
+            # Keep diagnostics visible when earlier Python blocks printed large outputs.
+            outputs = [
+                format_repl_failure(result, number, limit) for number, result in failures
+            ] + outputs
         self.message(
             session,
             "user",

@@ -12,10 +12,17 @@ from time import monotonic, perf_counter_ns
 from uuid import uuid4
 
 from rlm.supervised_rlm.metrics import MetricsCollector, ToolCallRecord, elapsed
-from rlm.supervised_rlm.schemas import AgentRole, ContractError, ExecutionResult, ToolResponse
+from rlm.supervised_rlm.schemas import (
+    AgentRole,
+    ContractError,
+    ExecutionResult,
+    ToolResponse,
+    TracebackFrame,
+)
 from rlm.supervised_rlm.storage import serialize
 
 MAX_MESSAGE = 64 * 1024 * 1024
+MAX_SOURCE_LINE = 512
 
 
 class REPLError(RuntimeError):
@@ -42,6 +49,7 @@ class REPLRuntime:
         self.timeout = timeout
         self.max_tool_calls = max_tool_calls
         self.buffer = bytearray()
+        self.cell_sources: dict[str, tuple[int, str]] = {}
         self.process = subprocess.Popen(
             [sys.executable, "-I", "-S", "-u", str(Path(__file__).with_name("repl_worker.py"))],
             stdin=subprocess.PIPE,
@@ -165,12 +173,36 @@ class REPLRuntime:
                     )
                 )
 
+    def resolve_traceback(self, frames: list[dict]) -> tuple[TracebackFrame, ...]:
+        """Resolve source lines from submitted cells, including earlier function definitions."""
+        resolved = []
+        cell_lines: dict[str, list[str]] = {}
+        for frame in frames:
+            source_name = frame["source_name"]
+            cell_number, code = self.cell_sources[source_name]
+            if source_name not in cell_lines:
+                cell_lines[source_name] = code.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            lines = cell_lines[source_name]
+            line_number = frame["line_number"]
+            source = lines[line_number - 1] if 1 <= line_number <= len(lines) else None
+            if source is not None and len(source) > MAX_SOURCE_LINE:
+                source = source[: MAX_SOURCE_LINE - 1] + "…"
+            resolved.append(
+                TracebackFrame(cell_number, line_number, frame["function_name"], source)
+            )
+        return tuple(resolved)
+
     def execute(
         self, code: str, execution_id: str, pending: Callable
     ) -> tuple[ExecutionResult, list | None]:
         tools = {**self.tools, "pending_submission_variables": pending}
         deadline = monotonic() + self.timeout
-        self.send({"code": code, "execution_id": execution_id}, deadline)
+        cell_number = len(self.cell_sources) + 1
+        source_name = f"<planning-repl-{cell_number}>"
+        self.cell_sources[source_name] = (cell_number, code)
+        self.send(
+            {"code": code, "execution_id": execution_id, "source_name": source_name}, deadline
+        )
         calls = 0
         while True:
             packet = self.receive(deadline)
@@ -200,6 +232,8 @@ class REPLRuntime:
                         packet["stderr"],
                         packet["error_type"],
                         packet["error_message"],
+                        self.resolve_traceback(packet.get("error_frames", [])),
+                        packet.get("omitted_frames", 0),
                     ),
                     packet["snapshot"],
                 )
