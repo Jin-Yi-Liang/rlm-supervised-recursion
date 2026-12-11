@@ -1,0 +1,47 @@
+apiVersion: batch.volcano.sh/v1alpha1
+kind: Job
+metadata:
+  name: longharness-drlm-a800
+spec:
+  schedulerName: volcano
+  queue: default
+  minAvailable: 1
+  maxRetry: 0
+  tasks:
+  - name: benchmark
+    replicas: 1
+    policies:
+    - event: TaskCompleted
+      action: CompleteJob
+    - event: PodFailed
+      action: AbortJob
+    template:
+      spec:
+        activeDeadlineSeconds: 43200
+        automountServiceAccountToken: false
+        restartPolicy: Never
+        nodeSelector:
+          nvidia.com/gpu.product: NVIDIA-A800-80GB-PCIe
+        containers:
+        - name: benchmark
+          image: docker.io/vllm/vllm-openai:v0.29.0@sha256:082ca6f035279109041ffd3fe0695cb568b29bc580b35c4f297a66a08b216c1b
+          imagePullPolicy: IfNotPresent
+          command: ["/bin/bash", "/code/start.sh"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+          resources:
+            requests: {cpu: "4", memory: "32Gi", nvidia.com/gpu: "1"}
+            limits: {cpu: "12", memory: "72Gi", nvidia.com/gpu: "1"}
+          volumeMounts:
+          - {name: workspace, mountPath: /code, subPath: longharness-drlm-run/code, readOnly: true}
+          - {name: workspace, mountPath: /inputs, subPath: longharness-drlm-inputs, readOnly: true}
+          - {name: workspace, mountPath: /weights, subPath: models/Qwen3.8-27B-37561816, readOnly: true}
+          - {name: workspace, mountPath: /results, subPath: longharness-drlm-run/results}
+          - {name: shm, mountPath: /dev/shm}
+        volumes:
+        - name: workspace
+          persistentVolumeClaim: {claimName: rlm-workspace}
+        - name: shm
+          emptyDir: {medium: Memory, sizeLimit: "8Gi"}
