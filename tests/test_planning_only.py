@@ -445,3 +445,104 @@ submit_root_answer(final_text=str(sum(read_accepted_result(r.receipt_id).value f
     assert metrics["reasoning_tokens"] == 50
     assert metrics["prompt_cache_hit_tokens"] == 1000
     assert metrics["prompt_cache_miss_tokens"] == 250
+
+
+def test_direct_child_values_use_repl_and_do_not_enter_root_history(tmp_path):
+    from rlm.supervised_rlm import prompts
+
+    model = ScriptedModel(
+        {
+            ("ROOT", "root"): [
+                """
+assert 'read_accepted_result' not in globals() and 'list_accepted_results' not in globals()
+assert 'llm_query' not in globals() and 'llm_query_batched' not in globals()
+d = create_plan("two results")
+for k in ["a", "b"]:
+    add_task(d, k, "Return the payload", store_input([k]), k)
+    set_task_acceptance(d, k, ["one item"], "array", expected_count=1)
+commit_plan(d)
+assert not validate_plan_completion().valid
+batch = rlm_query_batched(["b","a"])
+assert [entry.task_id for entry in batch] == ["b","a"]
+assert all(set(x)=={"status", "task_id", "value", "reason"} for x in batch)
+assert all(x.is_accepted() for x in batch)
+assert batch[0].value == ["b"]
+v = batch[1].value
+assert v[0].get("code") == 321
+v.clear()
+assert rlm_query("a")[0].get("code") == 321
+assert "receipt" not in repr(get_task("a")) and "receipt" not in repr(get_plan_state())
+assert validate_plan_completion().valid
+""",
+                "submit_root_answer(final_text=str(len(rlm_query('a')) + len(batch[0].value)))",
+            ],
+            ("CHILD", "a"): [
+                'result=[]\nsubmit_candidate("result")',
+                'result.append({"code":321,"payload":"ONLY_IN_THE_REPL"})\nsubmit_candidate("result")',
+            ],
+            ("CHILD", "b"): ['result=context\nsubmit_candidate("result")'],
+        }
+    )
+    run = SessionRuntime(model, tmp_path)
+    answer = run.solve("Retrieve values", ["a", "b"], RunConfig(result_exchange="direct"))
+    assert answer.status == "COMPLETED" and answer.final_text == "2", answer
+    assert not run.submissions.receipts and not run.plan.state().accepted_receipt_ids
+    assert not (tmp_path / "accepted-receipts.json").exists()
+    assert not (tmp_path / "commits").exists()
+    assert len(list((tmp_path / "value-commits").glob("*.json"))) == 2
+    assert all(task.accepted_receipt_id is None for task in run.plan.records.values())
+    for meta, messages in model.calls:
+        if meta["role"] == "ROOT":
+            assert "ONLY_IN_THE_REPL" not in str(messages)
+            assert "receipt" not in messages[0]["content"].lower()
+            assert not any("receipt" in m["content"] for m in messages if m["role"] == "user")
+        else:
+            assert messages[0]["content"] == prompts.REPL + "\n" + prompts.CHILD
+    metrics = json.loads((tmp_path / "metrics.json").read_text())
+    assert metrics["llm_calls"] == 5 and metrics["candidates_invalid"] == 1
+    assert metrics["candidates_accepted"] == 2 and metrics["completed_tasks"] == 2
+
+
+@pytest.mark.parametrize("value", [None, False, 0, [], {}, ""])
+def test_direct_values_support_falsy_payload_and_reject_stale_values(tmp_path, value):
+    model = ScriptedModel(
+        {
+            ("CHILD", "a"): [
+                f"result={value!r}\nsubmit_candidate('result')",
+                "result=4\nsubmit_candidate('result')",
+            ],
+            ("CHILD", "b"): ["result=12\nsubmit_candidate('result')"],
+        }
+    )
+    run = SessionRuntime(model, tmp_path)
+    run.start_run("test", [], RunConfig(result_exchange="direct"))
+    draft = register(run)
+    run.plan.set_task_acceptance(draft, "a", ["any payload"], "any")
+    run.plan.commit_plan(draft)
+    assert run.dispatcher.rlm_query("a") == value
+    assert run.dispatcher.rlm_query("b") == 12
+    draft = run.plan.begin_plan_revision(1, "New scope")
+    run.plan.update_task(draft, "a", scope="changed")
+    run.plan.commit_plan(draft)
+    assert run.submissions.current_value("a") is None
+    assert not run.root.validate_plan_completion().valid
+    assert run.dispatcher.rlm_query("b") == 12
+    assert run.dispatcher.rlm_query("a") == 4
+    assert run.root.validate_plan_completion().valid
+    assert len(model.calls) == 3
+
+
+def test_direct_missing_or_failed_task_cannot_complete(tmp_path):
+    model = ScriptedModel({("CHILD", "a"): ["result=1"]})
+    run = SessionRuntime(model, tmp_path)
+    run.start_run("test", [], RunConfig(result_exchange="direct", max_child_steps=1))
+    run.plan.commit_plan(register(run))
+    a, missing = run.dispatcher.dispatch_batch(["a", "unknown"])
+    assert a.status == missing.status == TaskStatus.FAILED
+    assert a.value is None and missing.value is None and a.reason and missing.reason
+    assert not run.root.validate_plan_completion().valid
+    with pytest.raises(ContractError, match="TASK_NOT_DISPATCHABLE"):
+        run.dispatcher.rlm_query("a")
+    assert not run.submissions.values
+    with pytest.raises(ValueError, match="result_exchange"):
+        RunConfig(result_exchange="unsupported")

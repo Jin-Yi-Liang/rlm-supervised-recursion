@@ -10,11 +10,14 @@ from rlm.supervised_rlm.repl import REPLRuntime
 from rlm.supervised_rlm.schemas import (
     AgentRole,
     ContractError,
+    DirectTaskOutcome,
     TaskDispatchOutcome,
     TaskSpec,
     TaskStatus,
 )
 from rlm.supervised_rlm.submission import SubmissionRegistry
+
+DispatchOutcome = TaskDispatchOutcome | DirectTaskOutcome
 
 
 class SubAgentDispatcher:
@@ -26,19 +29,26 @@ class SubAgentDispatcher:
         self.loop.metrics.record_task_state(record)
         return record
 
-    def dispatch_registered(self, task_id: str) -> TaskDispatchOutcome:
+    def unsuccessful(self, task_id: str, status: TaskStatus, reason: str) -> DispatchOutcome:
+        if self.submissions.direct:
+            return DirectTaskOutcome(task_id, status, None, reason)
+        return TaskDispatchOutcome(task_id, status, None, reason)
+
+    def dispatch_registered(self, task_id: str) -> DispatchOutcome:
         if not isinstance(task_id, str):
             raise ContractError("INVALID_ARGUMENT", "Task ID must be a string")
         with self.plan.lock:
             task = self.plan.spec(task_id)
             record = self.plan.records[task_id]
             if record.is_accepted():
+                if self.submissions.direct:
+                    return self.submissions.direct_result(task_id)
                 return TaskDispatchOutcome(
                     task_id, record.status, self.submissions.get_receipt(task_id), None
                 )
             if record.status != TaskStatus.PLANNED:
-                return TaskDispatchOutcome(
-                    task_id, record.status, None, record.last_error or "Task is not dispatchable"
+                return self.unsuccessful(
+                    task_id, record.status, record.last_error or "Task is not dispatchable"
                 )
             self.transition(task_id, TaskStatus.RUNNING, attempt_count=record.attempt_count + 1)
 
@@ -50,9 +60,9 @@ class SubAgentDispatcher:
             if status not in (TaskStatus.RUNNING, TaskStatus.SUBMITTED):
                 raise
             self.transition(task_id, TaskStatus.FAILED, last_error=message)
-            return TaskDispatchOutcome(task_id, TaskStatus.FAILED, None, message)
+            return self.unsuccessful(task_id, TaskStatus.FAILED, message)
 
-    def dispatch_batch(self, task_ids: list[str]) -> list[TaskDispatchOutcome]:
+    def dispatch_batch(self, task_ids: list[str]) -> list[DispatchOutcome]:
         if not isinstance(task_ids, list) or any(not isinstance(task, str) for task in task_ids):
             raise ContractError("INVALID_ARGUMENT", "Provide a list of task IDs")
         if (
@@ -67,21 +77,21 @@ class SubAgentDispatcher:
         with ThreadPoolExecutor(max_workers=self.loop.config.max_parallel_children) as executor:
             return list(executor.map(self.batch_item, task_ids))
 
-    def batch_item(self, task_id: str) -> TaskDispatchOutcome:
+    def batch_item(self, task_id: str) -> DispatchOutcome:
         try:
             return self.dispatch_registered(task_id)
         except ContractError as error:
-            return TaskDispatchOutcome(task_id, TaskStatus.FAILED, None, str(error))
+            return self.unsuccessful(task_id, TaskStatus.FAILED, str(error))
 
     def rlm_query(self, task_id: str):
         outcome = self.dispatch_registered(task_id)
-        if not outcome.receipt:
+        if outcome.status != TaskStatus.ACCEPTED:
             raise ContractError(
                 "TASK_NOT_DISPATCHABLE", f"{task_id}: {outcome.status}: {outcome.reason}"
             )
-        return outcome.receipt
+        return outcome.value if isinstance(outcome, DirectTaskOutcome) else outcome.receipt
 
-    def run_child(self, task: TaskSpec, version: int) -> TaskDispatchOutcome:
+    def run_child(self, task: TaskSpec, version: int) -> DispatchOutcome:
         started = perf_counter_ns()
         task_id = task.task_id
         data = self.plan.artifacts.value(self.plan.artifacts.require(task.input_refs[0]))
@@ -135,15 +145,17 @@ class SubAgentDispatcher:
             ) as repl:
                 session.candidate_version = version + 1
                 for step in range(1, self.loop.config.max_child_steps + 1):
-                    receipt = self.loop.turn(
+                    published = self.loop.turn(
                         session, repl, step, lambda: pending.names if pending else (), finish_cell
                     )
-                    if receipt is not None:
-                        return TaskDispatchOutcome(task_id, TaskStatus.ACCEPTED, receipt, None)
+                    if isinstance(published, DirectTaskOutcome):
+                        return published
+                    if published is not None:
+                        return TaskDispatchOutcome(task_id, TaskStatus.ACCEPTED, published, None)
             detail = "Child step budget exhausted"
             self.loop.metrics.record_step_limit(session.role, task_id)
             self.transition(task_id, TaskStatus.FAILED, last_error=detail)
-            return TaskDispatchOutcome(task_id, TaskStatus.FAILED, None, detail)
+            return self.unsuccessful(task_id, TaskStatus.FAILED, detail)
         finally:
             if pending:
                 self.submissions.record_submission(task_id, pending, "ABORTED")

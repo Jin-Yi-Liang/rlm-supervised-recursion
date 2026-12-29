@@ -66,6 +66,47 @@ print(len(values))
 ```
 Only declare completion once all necessary scopes and output pages are accounted for."""
 
+# Only change instructions for the result interface in the direct-value arm.
+DIRECT_ROOT = (
+    ROOT.replace(
+        """- rlm_query(task_id) returns an accepted receipt or raises with the task outcome.
+  rlm_query_batched(task_ids) returns ordered entries with status, receipt, and reason.
+  A successful batch item's status is "ACCEPTED" and its receipt is available. This status
+  means its submission passed deterministic validation.
+""",
+        """- rlm_query(task_id) returns the accepted value directly or raises with the task outcome.
+  rlm_query_batched(task_ids) returns ordered entries with status, value, and reason.
+  A successful batch item's status is "ACCEPTED" and its value is the complete result.
+  This status means its submission passed deterministic validation.
+""",
+    )
+    .replace(
+        """- list_accepted_results(), read_accepted_result(receipt_id, path=None, offset=0, limit=1000).
+  The latter returns a view with value, truncated and next_offset. Page until complete.
+- Before finalizing, check contract coverage, duplicates, and accepted receipts. Call
+""",
+        """- Keep the returned values in Python. Repeating a completed task returns its value.
+- Before finalizing, check contract coverage, duplicates, and accepted results. Call
+""",
+    )
+    .replace(
+        """After dispatch, read actual accepted artifacts, for example:
+```repl
+receipts = list_accepted_results()
+values = [read_accepted_result(receipt.receipt_id).value for receipt in receipts]
+print(len(values))
+```
+Only declare completion once all necessary scopes and output pages are accounted for.""",
+        """At dispatch, collect actual accepted values, for example:
+```repl
+outcomes = rlm_query_batched(["shard-a"])
+values = [item.value for item in outcomes if item.status == "ACCEPTED"]
+print(len(values))
+```
+Only declare completion once all necessary scopes and results are accounted for.""",
+    )
+)
+
 CHILD = """You are a Child Agent. Complete the assigned scope and acceptance checks using
 context in your private Python REPL. The variable context is the assigned data itself:
 use context directly, never index it with any input reference ID. Keep the source association

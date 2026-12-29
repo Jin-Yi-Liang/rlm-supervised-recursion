@@ -50,7 +50,9 @@ class SessionRuntime:
         )
         self.plan = PlanManager(self.global_task, self.folder, artifacts, config.max_tasks)
         self.loop = AgentLoop(self.folder, self.backend, config, self.metrics)
-        self.submissions = SubmissionRegistry(self.folder, self.plan, self.metrics)
+        self.submissions = SubmissionRegistry(
+            self.folder, self.plan, self.metrics, direct=config.result_exchange == "direct"
+        )
         self.dispatcher = SubAgentDispatcher(self.loop, self.plan, self.submissions)
         self.root = RootAgent(self.loop, self.plan, self.submissions, self.dispatcher)
         self.handle = RunHandle(run_id)
@@ -80,9 +82,10 @@ class SessionRuntime:
             self.outcome = outcome
             write_json(self.folder / "outcome.json", outcome)
             write_json(self.folder / "task-ledger.json", self.plan.records)
-            write_json(
-                self.folder / "accepted-receipts.json", self.submissions.list_accepted_results()
-            )
+            if not self.submissions.direct:
+                write_json(
+                    self.folder / "accepted-receipts.json", self.submissions.list_accepted_results()
+                )
             self.metrics.finish_run(outcome.status, self.root.active_records())
         return self.outcome
 

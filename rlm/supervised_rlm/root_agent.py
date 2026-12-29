@@ -1,6 +1,6 @@
 """Root planning, progress queries and the final answer gate."""
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 from time import perf_counter_ns
 
 from rlm.supervised_rlm import prompts
@@ -46,18 +46,29 @@ class RootAgent:
     def get_task(self, task_id: str):
         if not isinstance(task_id, str) or task_id not in self.plan.records:
             raise ContractError("TASK_NOT_FOUND", "Unknown task ID")
-        return self.plan.records[task_id]
+        task = self.plan.records[task_id]
+        if self.submissions.direct:
+            row = asdict(task)
+            del row["accepted_receipt_id"]
+            return row
+        return task
 
     def get_plan_state(self, include_tasks: bool = True):
         if type(include_tasks) is not bool:
             raise ContractError("INVALID_ARGUMENT", "include_tasks must be bool")
         result = self.plan.state()
+        if self.submissions.direct:
+            state = asdict(result)
+            del state["accepted_receipt_ids"]
+            if include_tasks:
+                state["tasks"] = [self.get_task(t.task_id) for t in self.active_records()]
+            return state
         if not include_tasks:
             return result
         return replace(result, tasks=tuple(self.active_records()))
 
     def list_pending_tasks(self):
-        return [self.plan.records[task_id] for task_id in self.plan.state().pending_task_ids]
+        return [self.get_task(task_id) for task_id in self.plan.state().pending_task_ids]
 
     def get_global_task(self, include_full: bool = False):
         if type(include_full) is not bool:
@@ -71,6 +82,10 @@ class RootAgent:
         if not report.valid:
             return report
         for task_id in self.plan.state().completed_task_ids:
+            if self.submissions.direct:
+                if self.submissions.current_value(task_id) is None:
+                    return ValidationReport(False, (f"Missing accepted value for {task_id}",))
+                continue
             receipt = self.submissions.get_receipt(task_id)
             record = self.plan.records[task_id]
             if (
@@ -125,10 +140,14 @@ class RootAgent:
             if current != last_progress:
                 summary = {
                     "plan_version": current.plan_version,
-                    "accepted": [
-                        {"task_id": receipt.task_id, "receipt_id": receipt.receipt_id}
-                        for receipt in self.submissions.list_accepted_results()
-                    ],
+                    "accepted": (
+                        [{"task_id": task_id} for task_id in current.completed_task_ids]
+                        if self.submissions.direct
+                        else [
+                            {"task_id": receipt.task_id, "receipt_id": receipt.receipt_id}
+                            for receipt in self.submissions.list_accepted_results()
+                        ]
+                    ),
                     "pending_task_ids": current.pending_task_ids,
                     "open_issues": current.open_issues,
                 }
@@ -166,8 +185,6 @@ class RootAgent:
             "store_final": self.store_final,
             "rlm_query": self.dispatcher.rlm_query,
             "rlm_query_batched": self.dispatcher.dispatch_batch,
-            "list_accepted_results": self.submissions.list_accepted_results,
-            "read_accepted_result": self.submissions.read_accepted_result,
             "validate_plan_completion": self.validate_plan_completion,
             "get_run_metrics": lambda: self.loop.metrics.get_run_metrics(
                 "RUNNING", self.active_records()
@@ -176,11 +193,18 @@ class RootAgent:
             "finalize_run": submit_root_answer,
             "abort_run": abort_run,
         }
+        if not self.submissions.direct:
+            tools.update(
+                list_accepted_results=self.submissions.list_accepted_results,
+                read_accepted_result=self.submissions.read_accepted_result,
+            )
         ref = self.plan.artifacts.require(self.task.context_refs[0])
         session = self.loop.start(
             AgentRole.ROOT,
             "root",
-            prompts.REPL + "\n" + prompts.ROOT,
+            prompts.REPL
+            + "\n"
+            + (prompts.DIRECT_ROOT if self.submissions.direct else prompts.ROOT),
             {
                 "goal": self.task.objective,
                 "run_id": self.task.run_id,

@@ -1,5 +1,6 @@
-"""Validate submissions and publish result receipts for the active plan."""
+"""Validate submissions and publish either receipts or direct values."""
 
+import json
 from dataclasses import dataclass, replace
 from pathlib import Path
 from time import perf_counter_ns
@@ -10,6 +11,7 @@ from rlm.supervised_rlm.plan_manager import OUTPUT_TYPES, PlanManager
 from rlm.supervised_rlm.schemas import (
     CandidateManifest,
     ContractError,
+    DirectTaskOutcome,
     ResultReceipt,
     SubmissionAck,
     TaskSpec,
@@ -32,9 +34,29 @@ class SubmissionIntent:
 
 
 class SubmissionRegistry:
-    def __init__(self, folder: Path, plan: PlanManager, metrics: MetricsCollector):
+    def __init__(
+        self, folder: Path, plan: PlanManager, metrics: MetricsCollector, *, direct: bool = False
+    ):
         self.folder, self.plan, self.metrics = folder, plan, metrics
+        self.direct = direct
         self.receipts: dict[str, ResultReceipt] = {}
+        # Keep an immutable value for idempotent requests. No result handle is issued.
+        self.values: dict[tuple[str, str, int, int], tuple[str, str]] = {}
+
+    def current_value(self, task_id: str) -> tuple[str, str] | None:
+        with self.plan.lock:
+            record = self.plan.records.get(task_id)
+            if not record or not record.is_accepted():
+                return None
+            return self.values.get(
+                (record.run_id, task_id, record.task_version, record.candidate_version)
+            )
+
+    def direct_result(self, task_id: str) -> DirectTaskOutcome:
+        current = self.current_value(task_id)
+        if current is None:
+            raise ContractError("VERSION_CONFLICT", "No accepted value for the current task")
+        return DirectTaskOutcome(task_id, TaskStatus.ACCEPTED, json.loads(current[1]), None)
 
     def prepare_submission(
         self,
@@ -75,7 +97,7 @@ class SubmissionRegistry:
 
     def finalize_submission(
         self, task: TaskSpec, intent: SubmissionIntent, namespace: list | None
-    ) -> ResultReceipt:
+    ) -> ResultReceipt | DirectTaskOutcome:
         if not isinstance(namespace, list) or any(not isinstance(item, dict) for item in namespace):
             raise ContractError("SUBMISSION_MISSING", "No snapshot from the successful execution")
         entries = {item["name"]: item for item in namespace}
@@ -92,7 +114,11 @@ class SubmissionRegistry:
             record = self.plan.records[task_id]
             if record.task_version != task.task_version:
                 raise ContractError("VERSION_CONFLICT", "Submission refers to a stale task version")
-            if record.is_accepted():
+            if record.is_accepted() and self.direct:
+                existing = self.current_value(task_id)
+                if existing and existing[0] == ack.submission_id:
+                    return self.direct_result(task_id)
+            elif record.is_accepted():
                 previous = self.receipts[record.accepted_receipt_id]
                 if previous.submission_id == ack.submission_id:
                     return previous
@@ -133,31 +159,39 @@ class SubmissionRegistry:
             self.metrics.record_task_state(submitted)
             self.record_submission(task_id, intent, "SUBMITTED")
 
-            receipt = ResultReceipt(
-                uuid4().hex,
-                record.run_id,
-                task_id,
-                ack.candidate_version,
-                ack.submission_id,
-                task.task_version,
-                manifest.result_ref,
-            )
-            updated = replace(
-                submitted,
-                status=TaskStatus.ACCEPTED,
-                accepted_receipt_id=receipt.receipt_id,
-                last_error=None,
-            )
-            # Publish the receipt and ledger update in one record, after its artifacts exist.
-            write_json(
-                self.folder / "commits" / f"{receipt.receipt_id}.json",
-                {"receipt": receipt, "task": updated},
-            )
-            self.receipts[receipt.receipt_id] = receipt
+            updated = replace(submitted, status=TaskStatus.ACCEPTED, last_error=None)
+            result: ResultReceipt | DirectTaskOutcome
+            if self.direct:
+                # The candidate snapshot remains in the audit log as in the baseline.
+                payload = json.dumps(
+                    entries[intent.result_var]["value"], ensure_ascii=False, allow_nan=False
+                )
+                result = DirectTaskOutcome(task_id, TaskStatus.ACCEPTED, json.loads(payload), None)
+                write_json(
+                    self.folder / "value-commits" / f"{ack.submission_id}.json", {"task": updated}
+                )
+                key = (record.run_id, task_id, task.task_version, ack.candidate_version)
+                self.values[key] = (ack.submission_id, payload)
+            else:
+                result = ResultReceipt(
+                    uuid4().hex,
+                    record.run_id,
+                    task_id,
+                    ack.candidate_version,
+                    ack.submission_id,
+                    task.task_version,
+                    manifest.result_ref,
+                )
+                updated = replace(updated, accepted_receipt_id=result.receipt_id)
+                write_json(
+                    self.folder / "commits" / f"{result.receipt_id}.json",
+                    {"receipt": result, "task": updated},
+                )
+                self.receipts[result.receipt_id] = result
             self.plan.records[task_id] = updated
             self.metrics.record_acceptance(task_id, ack.candidate_version)
             self.metrics.record_task_state(updated)
-            return receipt
+            return result
 
     def validate_output(self, task: TaskSpec, value: object) -> None:
         schema = task.output_schema

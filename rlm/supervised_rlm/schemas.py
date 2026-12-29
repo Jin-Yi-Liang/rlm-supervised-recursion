@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Generic, TypeVar
+from typing import Generic, Literal, TypeVar
 
 
 class TaskStatus(StrEnum):
@@ -76,8 +76,11 @@ class RunConfig:
     max_parallel_children: int = 4
     execution_timeout: float = 45
     deadline: float | None = None
+    result_exchange: Literal["receipt", "direct"] = "receipt"
 
     def __post_init__(self):
+        if self.result_exchange not in ("receipt", "direct"):
+            raise ValueError("result_exchange must be receipt or direct")
         for name in (
             "max_root_steps",
             "max_child_steps",
@@ -278,6 +281,14 @@ class TaskDispatchOutcome:
     task_id: str
     status: TaskStatus
     receipt: ResultReceipt | None
+    reason: str | None
+
+
+@dataclass(frozen=True)
+class DirectTaskOutcome:
+    task_id: str
+    status: TaskStatus
+    value: object
     reason: str | None
 
 

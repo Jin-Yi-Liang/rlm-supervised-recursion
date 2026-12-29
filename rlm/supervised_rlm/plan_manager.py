@@ -346,7 +346,11 @@ class PlanManager:
             self.plan.goal,
             tuple(task.task_id for task in current if task.is_accepted()),
             tuple(task.task_id for task in current if not task.is_accepted()),
-            tuple(task.accepted_receipt_id for task in current if task.is_accepted()),
+            tuple(
+                task.accepted_receipt_id
+                for task in current
+                if task.is_accepted() and task.accepted_receipt_id is not None
+            ),
             tuple(f"{task.task_id}: {task.last_error}" for task in current if task.last_error),
         )
 
